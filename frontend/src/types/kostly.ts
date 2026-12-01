@@ -17,6 +17,18 @@ export interface UserProfile {
   whatsappAlerts: boolean;
 }
 
+export interface BackendMeProfile {
+  id: string;
+  role: UserRole;
+  full_name: string;
+  phone: string | null;
+  avatar_path: string | null;
+  email_verified: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RoomItem {
   id: string;
   propertyId: string;

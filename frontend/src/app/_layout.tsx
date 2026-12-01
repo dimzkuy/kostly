@@ -36,7 +36,7 @@ const KostlyLightTheme = {
 };
 
 function AuthNavigatorGate({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, isAuthLoading } = useApp();
   const segments = useSegments();
   const router = useRouter();
   const rootNavigationState = useRootNavigationState();
@@ -48,11 +48,11 @@ function AuthNavigatorGate({ children }: { children: React.ReactNode }) {
     firstSegment === 'forgot-password';
 
   useEffect(() => {
-    if (!rootNavigationState?.key) return;
+    if (!rootNavigationState?.key || isAuthLoading) return;
     if (!isAuthenticated && !isAuthRoute) {
       router.replace('/login');
     }
-  }, [isAuthenticated, isAuthRoute, rootNavigationState?.key, router]);
+  }, [isAuthenticated, isAuthLoading, isAuthRoute, rootNavigationState?.key, router]);
 
   return <>{children}</>;
 }
