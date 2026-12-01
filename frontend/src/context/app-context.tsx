@@ -32,7 +32,6 @@ interface AppContextValue {
   logout: () => Promise<void>;
   switchDemoRole: (role: UserRole) => void;
   updateProfile: (params: { fullName: string; email: string; phone: string }) => void;
-  toggleWhatsappAlerts: () => void;
   toggleWishlist: (propertyId: string) => void;
   createBookingRequest: (params: {
     property: PropertyItem;
@@ -226,7 +225,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       phone: profile.phone ?? '',
       role: profile.role,
       isVerified: profile.email_verified && profile.is_active,
-      whatsappAlerts: mockUser.whatsappAlerts,
     };
   }, [profile, session?.user?.email, mockUser]);
 
@@ -301,9 +299,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             phone: phone.trim() || prev.phone,
           };
         });
-      },
-      toggleWhatsappAlerts: () => {
-        setMockUser((prev) => ({ ...prev, whatsappAlerts: !prev.whatsappAlerts }));
       },
       toggleWishlist: (propertyId) => {
         setWishlistIds((prev) =>

@@ -8,7 +8,6 @@ export const DEFAULT_USER: UserProfile = {
   phone: '+62 812-3456-7890',
   role: 'TENANT',
   isVerified: true,
-  whatsappAlerts: true,
 };
 
 export const CITY_OPTIONS = [

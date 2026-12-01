@@ -14,7 +14,6 @@ export interface UserProfile {
   phone: string;
   role: UserRole;
   isVerified: boolean;
-  whatsappAlerts: boolean;
 }
 
 export interface BackendMeProfile {

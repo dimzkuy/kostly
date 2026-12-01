@@ -4,7 +4,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -28,7 +27,6 @@ export default function ProfilSayaScreen() {
     bookings,
     switchDemoRole,
     updateProfile,
-    toggleWhatsappAlerts,
     logout,
   } = useApp();
 
@@ -283,24 +281,6 @@ export default function ProfilSayaScreen() {
                 title="Ubah Kata Sandi"
                 onPress={() => router.push('/forgot-password')}
               />
-              <Divider />
-              <View style={styles.menuRow}>
-                <View style={styles.menuLeft}>
-                  <View style={[styles.rowIconBox, { backgroundColor: Palette.semantic.success50 }]}>
-                    <AppIcon name="chat" size={19} color={Palette.semantic.success600} />
-                  </View>
-                  <View style={styles.rowTextWrap}>
-                    <Text style={styles.rowTitle}>Preferensi Notifikasi</Text>
-                    <Text style={styles.rowSub}>Pemberitahuan Notifikasi Aplikasi</Text>
-                  </View>
-                </View>
-                <Switch
-                  value={user.whatsappAlerts}
-                  onValueChange={toggleWhatsappAlerts}
-                  trackColor={{ false: Palette.neutral[200], true: Palette.primary[600] }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
             </View>
           </View>
 
