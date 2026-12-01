@@ -16,14 +16,12 @@ import { AppIcon } from '@/components/ui/app-icon';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
-import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
-import { useApp } from '@/context/app-context';
+import { supabase } from '@/lib/supabase';
 import type { UserRole } from '@/types/kostly';
 
 export default function RegisterScreen() {
   const router = useRouter();
-  const { register } = useApp();
 
   const [role, setRole] = useState<UserRole>('TENANT');
   const [fullName, setFullName] = useState('');
@@ -53,12 +51,15 @@ export default function RegisterScreen() {
   const passwordsMismatch =
     confirmPassword.length > 0 && password !== confirmPassword;
 
-  const handleRegister = () => {
-    if (!fullName.trim()) {
+  const handleRegister = async () => {
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim();
+
+    if (!cleanName) {
       setErrorMsg('Nama lengkap wajib diisi.');
       return;
     }
-    if (!email.trim() || !email.includes('@')) {
+    if (!cleanEmail || !cleanEmail.includes('@')) {
       setErrorMsg('Masukkan alamat email yang valid.');
       return;
     }
@@ -77,14 +78,45 @@ export default function RegisterScreen() {
 
     setErrorMsg(null);
     setSubmitting(true);
-    setTimeout(() => {
-      register({ fullName: fullName.trim(), email: email.trim(), role });
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            full_name: cleanName,
+            role,
+          },
+        },
+      });
+
+      if (error) {
+        const msg = error.message.toLowerCase();
+        if (msg.includes('already registered') || msg.includes('already exists')) {
+          setErrorMsg('Alamat email ini sudah terdaftar. Silakan masuk.');
+          return;
+        }
+        setErrorMsg('Pendaftaran gagal. Periksa kembali data atau koneksi internet Anda.');
+        return;
+      }
+
+      if (!data.session) {
+        setToastMsg('Akun berhasil didaftarkan! Silakan verifikasi email Anda.');
+        setTimeout(() => {
+          router.replace({
+            pathname: '/verify-email',
+            params: { email: cleanEmail },
+          });
+        }, 450);
+        return;
+      }
+
+      setToastMsg('Akun berhasil didaftarkan! Memuat profil...');
+    } catch {
+      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+    } finally {
       setSubmitting(false);
-      setToastMsg('Akun berhasil didaftarkan!');
-      setTimeout(() => {
-        router.replace(ROUTES.login);
-      }, 500);
-    }, 600);
+    }
   };
 
   return (

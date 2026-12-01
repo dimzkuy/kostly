@@ -8,6 +8,8 @@ export const ROUTES = {
   login: '/login' as Href,
   register: '/register' as Href,
   forgotPassword: '/forgot-password' as Href,
+  resetPassword: '/reset-password' as Href,
+  verifyEmail: '/verify-email' as Href,
   ownerProperties: '/owner/properties' as Href,
   ownerPropertyNew: '/owner/properties/new' as Href,
   ownerPropertyEdit: (id: string): Href => ({

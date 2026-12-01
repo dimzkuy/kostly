@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,8 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -518,6 +521,158 @@ func TestRequireVerifiedUserDefensiveGuardsAndContextKey(t *testing.T) {
 		emptyCtx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 		if _, ok := GetAuthUser(emptyCtx); ok {
 			t.Fatal("expected GetAuthUser to return false on unauthenticated context")
+		}
+	})
+}
+
+func TestJWTVerificationDiagnosticLogging(t *testing.T) {
+	primaryKey := generateECKeyPair(t)
+	wrongKey := generateECKeyPair(t)
+	const primaryKid = "diag-kid-1"
+
+	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(jwksDocument{
+			Keys: []jwkKey{ecPublicKeyToJWK(primaryKid, &primaryKey.PublicKey)},
+		})
+	}))
+	defer jwksServer.Close()
+
+	verifier := NewSupabaseJWTVerifier(testIssuer, jwksServer.URL)
+	repo := &mockProfileRepo{}
+	sub := uuid.New().String()
+
+	origOutput := log.Writer()
+	origMode := gin.Mode()
+	t.Cleanup(func() {
+		log.SetOutput(origOutput)
+		gin.SetMode(origMode)
+	})
+
+	cases := []struct {
+		name       string
+		makeToken  func() string
+		wantReason string
+	}{
+		{
+			name: "expired token",
+			makeToken: func() string {
+				claims := baseClaims(sub, boolPtr(true))
+				claims["exp"] = time.Now().Add(-5 * time.Minute).Unix()
+				return signTestJWT(t, primaryKey, primaryKid, claims)
+			},
+			wantReason: "reason=expired_token",
+		},
+		{
+			name: "invalid signature",
+			makeToken: func() string {
+				return signTestJWT(t, wrongKey, primaryKid, baseClaims(sub, boolPtr(true)))
+			},
+			wantReason: "reason=invalid_signature",
+		},
+		{
+			name: "issuer mismatch",
+			makeToken: func() string {
+				claims := baseClaims(sub, boolPtr(true))
+				claims["iss"] = "https://other.supabase.co/auth/v1"
+				return signTestJWT(t, primaryKey, primaryKid, claims)
+			},
+			wantReason: "reason=issuer_mismatch",
+		},
+		{
+			name: "audience mismatch",
+			makeToken: func() string {
+				claims := baseClaims(sub, boolPtr(true))
+				claims["aud"] = "anon"
+				return signTestJWT(t, primaryKey, primaryKid, claims)
+			},
+			wantReason: "reason=audience_mismatch",
+		},
+		{
+			name: "unknown kid",
+			makeToken: func() string {
+				return signTestJWT(t, primaryKey, "unknown-kid", baseClaims(sub, boolPtr(true)))
+			},
+			wantReason: "reason=missing_or_unknown_kid",
+		},
+		{
+			name: "incompatible algorithm",
+			makeToken: func() string {
+				tok := jwt.NewWithClaims(jwt.SigningMethodHS256, baseClaims(sub, boolPtr(true)))
+				tok.Header["kid"] = primaryKid
+				signed, err := tok.SignedString([]byte("secret"))
+				if err != nil {
+					t.Fatalf("signing HS256 test JWT: %v", err)
+				}
+				return signed
+			},
+			wantReason: "reason=incompatible_algorithm_or_key",
+		},
+	}
+
+	router := setupAuthTestRouter(verifier, repo)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			log.SetOutput(&buf)
+			gin.SetMode(gin.DebugMode)
+
+			rawTok := tc.makeToken()
+			req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+			req.Header.Set("Authorization", "Bearer "+rawTok)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assertErrorResponse(t, rec, http.StatusUnauthorized, "AUTH_REQUIRED")
+			logged := buf.String()
+			if !strings.Contains(logged, tc.wantReason) {
+				t.Fatalf("expected log to contain %q, got %q", tc.wantReason, logged)
+			}
+			if strings.Contains(logged, rawTok) || strings.Contains(logged, "Bearer ") {
+				t.Fatalf("diagnostic log leaked raw token or Authorization header: %q", logged)
+			}
+		})
+	}
+
+	t.Run("JWKS fetch failure logged safely", func(t *testing.T) {
+		var buf bytes.Buffer
+		log.SetOutput(&buf)
+		gin.SetMode(gin.DebugMode)
+
+		badVerifier := NewSupabaseJWTVerifier(testIssuer, "http://127.0.0.1:1/unreachable-jwks")
+		badRouter := setupAuthTestRouter(badVerifier, repo)
+		rawTok := signTestJWT(t, primaryKey, primaryKid, baseClaims(sub, boolPtr(true)))
+
+		req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+		req.Header.Set("Authorization", "Bearer "+rawTok)
+		rec := httptest.NewRecorder()
+		badRouter.ServeHTTP(rec, req)
+
+		assertErrorResponse(t, rec, http.StatusUnauthorized, "AUTH_REQUIRED")
+		logged := buf.String()
+		if !strings.Contains(logged, "reason=jwks_failure") {
+			t.Fatalf("expected log to contain reason=jwks_failure, got %q", logged)
+		}
+		if strings.Contains(logged, rawTok) {
+			t.Fatalf("diagnostic log leaked raw token")
+		}
+	})
+
+	t.Run("diagnostic logging suppressed in release mode", func(t *testing.T) {
+		var buf bytes.Buffer
+		log.SetOutput(&buf)
+		gin.SetMode(gin.ReleaseMode)
+
+		rawTok := signTestJWT(t, wrongKey, primaryKid, baseClaims(sub, boolPtr(true)))
+		req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+		req.Header.Set("Authorization", "Bearer "+rawTok)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		assertErrorResponse(t, rec, http.StatusUnauthorized, "AUTH_REQUIRED")
+		if buf.Len() != 0 {
+			t.Fatalf("expected no diagnostic logs in release mode, got %q", buf.String())
 		}
 	})
 }

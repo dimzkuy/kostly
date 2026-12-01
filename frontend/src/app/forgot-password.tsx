@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as Linking from 'expo-linking';
 import { useRouter } from 'expo-router';
 
 import { AppIcon } from '@/components/ui/app-icon';
@@ -17,6 +18,7 @@ import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
 import { Palette } from '@/constants/theme';
+import { supabase } from '@/lib/supabase';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
@@ -25,18 +27,37 @@ export default function ForgotPasswordScreen() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const handleSubmit = () => {
-    if (!email.trim() || !email.includes('@')) {
+  const handleSubmit = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
       setErrorMsg('Masukkan alamat email yang valid.');
       return;
     }
     setErrorMsg(null);
     setStatus('loading');
-    setTimeout(() => {
+    try {
+      const redirectTo = Linking.createURL('/reset-password', {
+        queryParams: { type: 'recovery' },
+      });
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo,
+      });
+      if (error) {
+        setStatus('idle');
+        setErrorMsg(
+          error.message.toLowerCase().includes('rate limit')
+            ? 'Terlalu banyak permintaan. Tunggu beberapa saat sebelum mencoba lagi.'
+            : 'Gagal memproses permintaan pemulihan kata sandi. Coba lagi.'
+        );
+        return;
+      }
       setStatus('sent');
-      setToastMsg(`Tautan pemulihan telah dikirim ke ${email.trim()}.`);
-      setTimeout(() => setToastMsg(null), 3000);
-    }, 800);
+      setToastMsg('Jika email terdaftar, tautan pemulihan telah dikirim ke kotak masuk Anda.');
+      setTimeout(() => setToastMsg(null), 3500);
+    } catch {
+      setStatus('idle');
+      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+    }
   };
 
   return (

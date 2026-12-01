@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { Platform } from 'react-native';
 import type { Session } from '@supabase/supabase-js';
 
-import { DEFAULT_USER, INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
+import { INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
 import { ApiError, getMe } from '@/lib/api';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -13,6 +13,18 @@ import type {
   UserRole,
 } from '@/types/kostly';
 
+const GUEST_FALLBACK_USER: UserProfile = {
+  id: '',
+  fullName: 'Pengguna Kostly',
+  initials: 'KO',
+  email: '',
+  phone: '',
+  role: 'TENANT',
+  isVerified: false,
+};
+
+export type ProfileSyncStatus = 'verified' | 'unverified' | 'error';
+
 interface AppContextValue {
   user: UserProfile;
   profile: BackendMeProfile | null;
@@ -20,15 +32,16 @@ interface AppContextValue {
   isAuthenticated: boolean;
   isAuthLoading: boolean;
   isProfileLoading: boolean;
+  isPasswordRecovery: boolean;
   emailVerificationRequired: boolean;
   profileError: string | null;
-  refreshProfile: () => Promise<void>;
+  refreshProfile: () => Promise<ProfileSyncStatus>;
+  activatePasswordRecovery: () => void;
+  clearPasswordRecovery: () => void;
   properties: PropertyItem[];
   wishlistIds: string[];
   bookings: BookingItem[];
   unreadNotifications: number;
-  login: (params: { email: string; role: UserRole }) => void;
-  register: (params: { fullName: string; email: string; role: UserRole }) => void;
   logout: () => Promise<void>;
   switchDemoRole: (role: UserRole) => void;
   updateProfile: (params: { fullName: string; email: string; phone: string }) => void;
@@ -68,9 +81,10 @@ function getInitials(name: string): string {
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [mockUser, setMockUser] = useState<UserProfile>(DEFAULT_USER);
+  const [mockUser, setMockUser] = useState<UserProfile>(GUEST_FALLBACK_USER);
   const [session, setSession] = useState<Session | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [profile, setProfile] = useState<BackendMeProfile | null>(null);
   const [isProfileLoading, setIsProfileLoading] = useState<boolean>(false);
   const [emailVerificationRequired, setEmailVerificationRequired] = useState<boolean>(false);
@@ -82,19 +96,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const profileRequestIdRef = useRef(0);
 
-  const fetchBackendProfile = useCallback(async (signal?: AbortSignal) => {
+  const fetchBackendProfile = useCallback(async (signal?: AbortSignal): Promise<ProfileSyncStatus> => {
     const requestId = ++profileRequestIdRef.current;
     setIsProfileLoading(true);
     setProfileError(null);
 
     try {
       const me = await getMe(signal);
-      if (signal?.aborted || requestId !== profileRequestIdRef.current) return;
+      if (signal?.aborted || requestId !== profileRequestIdRef.current) return 'error';
       setProfile(me);
-      setEmailVerificationRequired(!me.email_verified);
+      const needsVerification = !me.email_verified;
+      setEmailVerificationRequired(needsVerification);
+      return needsVerification ? 'unverified' : 'verified';
     } catch (err) {
-      if (signal?.aborted || requestId !== profileRequestIdRef.current) return;
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (signal?.aborted || requestId !== profileRequestIdRef.current) return 'error';
+      if (err instanceof DOMException && err.name === 'AbortError') return 'error';
 
       if (err instanceof ApiError) {
         if (err.kind === 'unauthorized') {
@@ -108,21 +124,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               setSession(null);
             }
           }
-          return;
+          return 'error';
         }
         if (err.status === 403 && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
           setProfile(null);
           setEmailVerificationRequired(true);
           setProfileError(null);
-          return;
+          return 'unverified';
         }
         setProfile(null);
         setProfileError(err.message);
-        return;
+        return 'error';
       }
 
       setProfile(null);
       setProfileError('Gagal memuat profil pengguna.');
+      return 'error';
     } finally {
       if (!signal?.aborted && requestId === profileRequestIdRef.current) {
         setIsProfileLoading(false);
@@ -148,9 +165,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       authEventReceived = true;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      } else if (event === 'SIGNED_OUT') {
+        setIsPasswordRecovery(false);
+      }
       setSession(nextSession);
       if (!nextSession) {
         clearProfileState();
@@ -206,10 +228,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sessionAccessToken, fetchBackendProfile]);
 
-  const refreshProfile = useCallback(async () => {
-    if (!sessionAccessToken) return;
-    await fetchBackendProfile();
+  const refreshProfile = useCallback(async (): Promise<ProfileSyncStatus> => {
+    if (!sessionAccessToken) return 'error';
+    return fetchBackendProfile();
   }, [sessionAccessToken, fetchBackendProfile]);
+
+  const activatePasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(true);
+  }, []);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
 
   const isAuthenticated = Boolean(session);
 
@@ -236,42 +266,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isAuthenticated,
       isAuthLoading,
       isProfileLoading,
+      isPasswordRecovery,
       emailVerificationRequired,
       profileError,
       refreshProfile,
+      activatePasswordRecovery,
+      clearPasswordRecovery,
       properties,
       wishlistIds,
       bookings,
       unreadNotifications,
-      login: ({ email, role }) => {
-        const cleanEmail = email.trim() || DEFAULT_USER.email;
-        const derivedName =
-          cleanEmail === DEFAULT_USER.email
-            ? DEFAULT_USER.fullName
-            : cleanEmail
-              .split('@')[0]
-              .replace(/[._-]+/g, ' ')
-              .replace(/\b\w/g, (c) => c.toUpperCase());
-        setMockUser((prev) => ({
-          ...prev,
-          email: cleanEmail,
-          fullName: derivedName,
-          initials: getInitials(derivedName),
-          role,
-        }));
-      },
-      register: ({ fullName, email, role }) => {
-        const name = fullName.trim() || DEFAULT_USER.fullName;
-        setMockUser((prev) => ({
-          ...prev,
-          fullName: name,
-          initials: getInitials(name),
-          email: email.trim() || DEFAULT_USER.email,
-          role,
-        }));
-      },
       logout: async () => {
         profileRequestIdRef.current += 1;
+        setIsPasswordRecovery(false);
         try {
           await supabase.auth.signOut();
         } finally {
@@ -357,9 +364,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isAuthenticated,
       isAuthLoading,
       isProfileLoading,
+      isPasswordRecovery,
       emailVerificationRequired,
       profileError,
       refreshProfile,
+      activatePasswordRecovery,
+      clearPasswordRecovery,
       properties,
       wishlistIds,
       bookings,

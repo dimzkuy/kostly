@@ -16,17 +16,17 @@ import { AppIcon } from '@/components/ui/app-icon';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
-import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
+import { supabase } from '@/lib/supabase';
 import type { UserRole } from '@/types/kostly';
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { isAuthenticated, login } = useApp();
+  const { isAuthenticated, isProfileLoading } = useApp();
 
   const [role, setRole] = useState<UserRole>('TENANT');
-  const [email, setEmail] = useState('dimas.aditya@email.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -34,8 +34,9 @@ export default function LoginScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const handleSubmit = () => {
-    if (!email.trim() || !email.includes('@')) {
+  const handleSubmit = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
       setErrorMsg('Masukkan alamat email yang valid.');
       return;
     }
@@ -46,16 +47,38 @@ export default function LoginScreen() {
 
     setErrorMsg(null);
     setSubmitting(true);
-    setTimeout(() => {
-      login({ email: email.trim(), role });
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+
+      if (error) {
+        const msg = error.message.toLowerCase();
+        if (msg.includes('email not confirmed')) {
+          setToastMsg('Email belum diverifikasi. Mengarahkan ke halaman verifikasi...');
+          setTimeout(() => {
+            router.replace({
+              pathname: '/verify-email',
+              params: { email: cleanEmail },
+            });
+          }, 400);
+          return;
+        }
+        if (msg.includes('invalid login credentials')) {
+          setErrorMsg('Email atau kata sandi salah.');
+          return;
+        }
+        setErrorMsg('Gagal masuk ke akun. Periksa kembali data atau koneksi Anda.');
+        return;
+      }
+
+      setToastMsg('Berhasil masuk! Memuat profil akun...');
+    } catch {
+      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+    } finally {
       setSubmitting(false);
-      setToastMsg(
-        `Berhasil masuk sebagai ${role === 'TENANT' ? 'Pencari Kost' : 'Pemilik Kost'}!`
-      );
-      setTimeout(() => {
-        router.replace(ROUTES.home);
-      }, 450);
-    }, 600);
+    }
   };
 
   return (
@@ -196,14 +219,14 @@ export default function LoginScreen() {
               </View>
 
               <Pressable
-                disabled={submitting}
+                disabled={submitting || (isAuthenticated && isProfileLoading)}
                 onPress={handleSubmit}
                 style={({ pressed }) => [
                   styles.submitBtn,
-                  submitting && styles.submitDisabled,
+                  (submitting || (isAuthenticated && isProfileLoading)) && styles.submitDisabled,
                   pressed && styles.pressed,
                 ]}>
-                {submitting ? (
+                {submitting || (isAuthenticated && isProfileLoading) ? (
                   <View style={styles.loadingRow}>
                     <ActivityIndicator size="small" color="#FFFFFF" />
                     <Text style={styles.submitText}>Memverifikasi akun...</Text>

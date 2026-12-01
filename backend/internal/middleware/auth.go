@@ -3,12 +3,14 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/dimzkuy/kostly/internal/shared/response"
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -112,6 +114,7 @@ func RequireVerifiedUser(verifier TokenVerifier, profiles ProfileRepository) gin
 
 		claims, err := verifier.Verify(c.Request.Context(), token)
 		if err != nil || claims == nil {
+			logJWTVerificationFailure(err)
 			response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Invalid or expired access token.")
 			c.Abort()
 			return
@@ -178,4 +181,40 @@ func extractBearerToken(header string) (string, bool) {
 	}
 
 	return token, true
+}
+
+func logJWTVerificationFailure(err error) {
+	if gin.Mode() == gin.ReleaseMode {
+		return
+	}
+	if err == nil {
+		log.Printf("auth: jwt verification failed (reason=nil_claims)")
+		return
+	}
+	log.Printf("auth: jwt verification failed (reason=%s): %v", classifyJWTError(err), err)
+}
+
+func classifyJWTError(err error) string {
+	switch {
+	case errors.Is(err, jwt.ErrTokenExpired):
+		return "expired_token"
+	case errors.Is(err, errKeyNotFound) || strings.Contains(err.Error(), "kid header"):
+		return "missing_or_unknown_kid"
+	case strings.Contains(err.Error(), "JWKS"):
+		return "jwks_failure"
+	case strings.Contains(err.Error(), "signing method") ||
+		strings.Contains(err.Error(), "algorithm") ||
+		errors.Is(err, jwt.ErrTokenUnverifiable):
+		return "incompatible_algorithm_or_key"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		return "invalid_signature"
+	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
+		return "issuer_mismatch"
+	case errors.Is(err, jwt.ErrTokenInvalidAudience):
+		return "audience_mismatch"
+	case strings.Contains(err.Error(), "invalid subject UUID"):
+		return "invalid_subject_uuid"
+	default:
+		return "invalid_token"
+	}
 }
