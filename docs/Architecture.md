@@ -1,8 +1,8 @@
 # Kostly — System Architecture
 
-**Version:** 2.1  
-**Status:** Approved Baseline — Full Technical & Domain Alignment  
-**Last updated:** 20 November 2026  
+**Version:** 2.2  
+**Status:** Approved Baseline — Firebase Authentication Migration Alignment  
+**Last updated:** 3 December 2026  
 
 ---
 
@@ -14,29 +14,30 @@ Kostly is organized as a monorepo containing a universal cross-platform frontend
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        Universal Client Tier                           │
 │       React Native + Expo (Web, Android, iOS) Single Codebase          │
-└───────────────────┬────────────────────────────────┬───────────────────┘
-                    │                                │
-      Authentication & Tokens           API Requests (Bearer JWT)
-                    │                                │
-                    ▼                                ▼
-┌───────────────────────────────┐  ┌─────────────────────────────────────┐
-│         Supabase BaaS         │  │             Go Backend              │
-│  - Supabase Auth              │  │  - Gin HTTP Router                  │
-│  - Supabase Storage (Buckets) │  │  - Modular Monolith Architecture    │
-│  - Supabase PostgreSQL (Host) │  │  - Service-Layer Authorization      │
-└───────────────┬───────────────┘  │  - Transactional Business Logic     │
-                │                  │  - Outbox Notification Dispatcher   │
-                │                  └──────────────────┬──────────────────┘
-                │                                     │
-                │    Privileged Connection (pgxpool)  │
-                └─────────────────────────────────────┘
+└───────────┬─────────────────────────────┬──────────────────────────────┘
+            │                             │
+  Auth & Firebase ID Tokens     API Requests (Bearer Firebase ID Token)
+            │                             │
+            ▼                             ▼
+┌───────────────────────────┐   ┌────────────────────────────────────────┐
+│  Firebase Authentication  │   │               Go Backend               │
+│  - Email/Password Auth    │   │  - Gin HTTP Router                     │
+│  - Email Verification     │   │  - Firebase ID Token Verification      │
+│  - Password Recovery      │   │  - Profile Provisioning & Authz        │
+└───────────────────────────┘   │  - Modular Monolith & Business Logic   │
+                                │  - Outbox Notification Dispatcher      │
+┌───────────────────────────┐   └───────────────────┬────────────────────┘
+│       Supabase BaaS       │                       │
+│  - Supabase PostgreSQL    │◄──────────────────────┘
+│  - Supabase Storage       │   Privileged Connection (pgxpool) & Storage API
+└───────────────────────────┘
 ```
 
 - **Frontend:** React Native + Expo + TypeScript + Expo Router (universal responsive UI for Web, Android, iOS).
 - **Backend:** Go modular monolith using the Gin web framework.
-- **Authentication:** Supabase Auth for identity, credential management, email verification, and password recovery.
+- **Authentication:** Firebase Authentication for identity, credential management, email verification, password recovery, and ID token issuance.
 - **Database:** PostgreSQL hosted on Supabase, managed via Go backend with `pgx/v5` connection pooling and `golang-migrate` for schema migrations.
-- **Storage:** Supabase Storage with dedicated public buckets (listings) and private buckets (report proof attachments, avatars).
+- **Storage:** Supabase Storage with dedicated public buckets (listings) and private buckets (report proof attachments, avatars), mediated by the Go backend.
 - **API Style:** RESTful JSON API versioned under `/api/v1`.
 
 ---
@@ -106,8 +107,8 @@ kostly/
 - **Server State & Caching:** TanStack Query (`@tanstack/react-query`) for API fetching, caching, and optimistic updates.
 - **Client State:** Zustand for lightweight client-only states (e.g., active filters, responsive navigation states).
 - **Forms & Validation:** React Hook Form with Zod schemas.
-- **Auth Client:** `@supabase/supabase-js` solely for authentication, session recovery, and token storage.
-- **Sensitive Storage:** Expo SecureStore for mobile platforms; secure browser storage for web.
+- **Auth Client:** Firebase JavaScript SDK (`firebase/auth`) solely for authentication, session persistence, email verification, password recovery, and ID token retrieval (`getReactNativePersistence(AsyncStorage)` on native, `browserLocalPersistence` in web browsers, and `inMemoryPersistence` during SSR).
+- **Sensitive Storage:** AsyncStorage / Expo SecureStore for mobile platforms; browser persistence for web (with SSR-safe guards).
 
 ### Responsive UI Strategy
 - Breakpoints: Mobile (< 768px), Tablet (768px–1023px), Desktop (≥ 1024px).
@@ -152,71 +153,47 @@ sequenceDiagram
     autonumber
     actor User as User (Owner or Tenant)
     participant Client as Frontend (Expo)
-    participant SupaAuth as Supabase Auth
-    participant DB as PostgreSQL Database
+    participant FBAuth as Firebase Auth
     participant GoAPI as Go Backend
+    participant DB as Supabase PostgreSQL
 
-    User->>Client: Submit Registration Form (Email, Password, Role)
-    Client->>SupaAuth: signUp(email, password, { data: { role: 'OWNER'|'TENANT', full_name } })
-    SupaAuth->>DB: INSERT into auth.users (with raw_user_meta_data)
-    Note over DB: Trigger: on_auth_user_created()<br/>SECURITY DEFINER, restricted search_path
-    DB->>DB: Validate role IN ('OWNER', 'TENANT')<br/>INSERT into public.profiles (id, role, full_name, is_active=true)
-    SupaAuth-->>Client: Verification Email Dispatched
-    User->>SupaAuth: Click Verification Link in Email
-    SupaAuth->>DB: Set email_confirmed_at = now()
-    User->>Client: Sign In
-    Client->>SupaAuth: signInWithPassword(email, password)
-    SupaAuth-->>Client: Access Token (JWT Bearer)
-    Client->>GoAPI: GET /api/v1/me (Authorization: Bearer <JWT>)
-    GoAPI->>GoAPI: Verify JWT signature & claims (iss, exp, aud)
-    GoAPI->>DB: Query public.profiles WHERE id = sub
+    User->>Client: Submit Registration Form (Email, Password, Role, Full Name)
+    Client->>FBAuth: createUserWithEmailAndPassword(email, password)
+    FBAuth-->>Client: Firebase User (uid) + ID Token
+    Client->>FBAuth: sendEmailVerification()
+    FBAuth-->>User: Verification Email Dispatched
+    User->>FBAuth: Click Verification Link in Email (email_verified = true)
+    User->>Client: Sign In / Refresh ID Token
+    Client->>FBAuth: getIdToken(true)
+    FBAuth-->>Client: Firebase ID Token (uid, email_verified: true)
+    Client->>GoAPI: Provision / Fetch Profile (Authorization: Bearer <Firebase ID Token>)
+    GoAPI->>GoAPI: Verify Firebase ID Token & email_verified == true
+    GoAPI->>DB: Upsert / Lookup public.profiles WHERE firebase_uid = uid
+    Note over GoAPI,DB: Validate role IN ('OWNER', 'TENANT'); assign internal profiles.id (UUID)
     GoAPI-->>Client: Return profile {id, role, full_name, email_verified: true}
 ```
 
-### 5.2. Trigger Security & Specification
-The provisioning trigger on `auth.users` must adhere to security best practices:
-```sql
-CREATE OR REPLACE FUNCTION public.handle_new_user()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, auth, pg_temp
-AS $$
-DECLARE
-    assigned_role text;
-    user_full_name text;
-BEGIN
-    assigned_role := NEW.raw_user_meta_data->>'role';
-    user_full_name := COALESCE(NEW.raw_user_meta_data->>'full_name', 'User');
+> [!NOTE]
+> The exact backend profile provisioning endpoint path and request payload contract (e.g., whether provisioning happens via a dedicated registration/provisioning endpoint or on first verified API call) is an open implementation decision requiring final confirmation in `API-Specification.md`.
 
-    -- Strictly enforce valid roles; reject registration if invalid or missing
-    IF assigned_role IS NULL OR assigned_role NOT IN ('OWNER', 'TENANT') THEN
-        RAISE EXCEPTION 'Registration rejected: valid role (OWNER or TENANT) is required.';
-    END IF;
-
-    INSERT INTO public.profiles (id, role, full_name, created_at, updated_at)
-    VALUES (NEW.id, assigned_role, user_full_name, now(), now());
-
-    RETURN NEW;
-END;
-$$;
-
-CREATE OR REPLACE TRIGGER on_auth_user_created
-AFTER INSERT ON auth.users
-FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
-```
+### 5.2. Backend-Controlled Provisioning & Legacy Trigger Deprecation
+- **Target Architecture (Firebase Auth):** Profile provisioning is controlled by the Go backend rather than a database trigger on `auth.users`:
+  1. The Go backend verifies the caller's Firebase ID Token and confirms `email_verified == true` (unless an explicit pre-verification provisioning flow is approved).
+  2. The backend validates that the requested role is strictly `OWNER` or `TENANT`.
+  3. The backend inserts or links the `public.profiles` row using `firebase_uid` (storing the Firebase UID) and generates/preserves `public.profiles.id` (`uuid`) for all domain foreign keys.
+- **Legacy / Transitional Supabase Trigger (Deprecated):** The existing `public.handle_new_user()` function and `on_auth_user_created` trigger on `auth.users` (in `000001_init_schema.up.sql`) belong to the legacy Supabase Auth flow. They are **deprecated** for new Firebase-authenticated users and remain only as transitional database objects until Supabase Auth is fully retired.
 
 ### 5.3. Email Verification Enforcement
-1. **Frontend Gate:** If `email_confirmed_at` is null, Expo Router redirects immediately to `/(auth)/verify-pending`.
-2. **Backend Gate:** The `middleware.RequireVerifiedUser()` extracts the JWT claims. If the token indicates unverified email, the request is aborted with `403 FORBIDDEN` (`code: "EMAIL_VERIFICATION_REQUIRED"`).
+1. **Frontend Gate:** If the Firebase user's `emailVerified` state is `false`, Expo Router redirects immediately to `/(auth)/verify-pending` (or the verification gate screen).
+2. **Backend Gate:** `middleware.RequireVerifiedUser()` verifies the Firebase ID Token and checks the `email_verified` claim. If `email_verified` is not `true`, the request is aborted with `403 FORBIDDEN` (`code: "EMAIL_VERIFICATION_REQUIRED"`).
 
 ### 5.4. Account Deactivation & Email Reuse Architecture
-- **Permanent Deactivation:** When an account with booking history requests deletion, the profile is flagged `is_active = false` and `deactivated_at = now()`.
-- **Preserving Foreign Key Integrity:** `profiles.id` is never physically deleted so that historical bookings, change requests, and reports retain relational integrity.
-- **Solving the Supabase Auth Email Constraint:** Supabase Auth enforces a unique constraint on `auth.users(email)`. To allow a user to reuse their email after deactivating their old account:
-  - The Go backend administrative service invokes the Supabase Admin API to update the old account's email in `auth.users` to an aliased tombstone: `deactivated_{uuid}@deleted.kostly.local`.
-  - This immediately frees up the real email address in `auth.users`.
-  - When the user registers anew, Supabase Auth creates a brand new `auth.users` UUID and the trigger creates a brand new `public.profiles` record. Historical records remain permanently tied to the old profile UUID.
+- **Permanent Deactivation:** When an account with booking history requests deletion, the `public.profiles` row is flagged `is_active = false` and `deactivated_at = now()`.
+- **Preserving Foreign Key Integrity:** `public.profiles.id` is never physically deleted so that historical bookings, change requests, and reports retain relational integrity.
+- **Firebase Email Reuse Handling:** Firebase Authentication enforces email uniqueness per user account. To allow a user to re-register with the same email after deactivating their old account:
+  - The Go backend administrative service uses the **Firebase Admin SDK** to disable/update (e.g., tombstone/alias email) or delete the deactivated Firebase user account, freeing the email address for new signups.
+  - When the user registers anew, Firebase creates a new `firebase_uid`, and the Go backend provisions a brand new `public.profiles` record (`id` UUID), keeping historical records permanently tied to the old `profiles.id`.
+  - *(Legacy note: The previous Supabase Admin API `auth.users` tombstone mechanism is deprecated.)*
 
 ---
 
@@ -231,17 +208,18 @@ FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
 ### 6.2. Role-Based Access Control vs. Supabase RLS
 - The Go backend connects as the privileged PostgreSQL user (`postgres`). By PostgreSQL design, superuser/privileged connections bypass Row Level Security (RLS) policies by default.
-- **Authoritative Authorization in Go Service Layer:** The backend service layer strictly validates:
-  - `owner_id == authenticated_sub` for all property/room/decision operations.
-  - `tenant_id == authenticated_sub` for all booking submissions, cancellations, and change requests.
+- **Firebase Auth & RLS Boundary:** Firebase ID Tokens do **not** integrate automatically with Supabase PostgreSQL `auth.uid()` RLS policies or Supabase PostgREST. All application database reads and writes must go exclusively through the Go backend.
+- **Authoritative Authorization in Go Service Layer:** The backend maps the verified `firebase_uid` to the internal `public.profiles.id` (`uuid`) and strictly validates:
+  - `owner_id == authenticated_profile_id` for all property/room/decision operations.
+  - `tenant_id == authenticated_profile_id` for all booking submissions, cancellations, and change requests.
   - Strips confidential fields (e.g. `reporter_id`) before serializing JSON responses.
-- **RLS as Defense-in-Depth:** RLS is enabled on all tables in Supabase with zero public access rules, ensuring that accidental direct API exposure through Supabase's auto-generated PostgREST endpoints is completely blocked.
+- **RLS as Defense-in-Depth:** RLS remains enabled on all tables in Supabase with zero public access rules, blocking direct PostgREST access. Whether existing `auth.uid()`-based RLS policies should be removed/redesigned once Supabase Auth is retired is an open architectural decision.
 
 ---
 
 ## 7. Storage Architecture
 
-Supabase Storage is utilized for all binary image assets.
+Supabase Storage continues to be utilized for all binary image assets. Because Firebase ID Tokens do not grant native Supabase Storage RLS sessions, all private bucket operations and signed URL issuance are mediated by the Go backend.
 
 ```
 Supabase Storage Buckets
@@ -365,7 +343,7 @@ To ensure high availability and non-blocking API calls, email sending employs th
 
 1. **Failure Isolation:** If the email provider fails or experiences latency, the booking approval or status change is already safely committed to the database.
 2. **Preferences Enforcement:** Before sending an email, the worker checks `notification_preferences`. If the user has disabled emails for that category, the outbox record is marked `SKIPPED`.
-3. **Supabase Auth Isolation:** System emails (email verification, forgot password, password recovery) are handled by Supabase Auth's native mailer, completely independent of the application outbox worker.
+3. **Firebase Auth Isolation:** System emails (email verification, forgot password, password recovery) are handled by Firebase Authentication's native mailer, completely independent of the application outbox worker.
 
 ---
 
@@ -392,6 +370,30 @@ To ensure high availability and non-blocking API calls, email sending employs th
    - Mobile: Compiled into native `.apk` / `.aab` / `.ipa` packages via EAS Build.
 2. **Backend Service:**
    - Containerized Go binary deployed to a container runner (e.g. Fly.io, Railway, Google Cloud Run).
-   - Configured via environment variables (`APP_ENV`, `APP_PORT`, `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_JWKS_URL`, `CORS_ALLOWED_ORIGINS`).
-3. **Database & Auth:**
-   - Hosted on Supabase (ap-northeast-1 / Jakarta / Singapore regional cluster).
+   - Configured via environment variables (`APP_ENV`, `APP_PORT`, `DATABASE_URL`, `FIREBASE_PROJECT_ID`, Firebase Admin credentials, `SUPABASE_URL` for Storage if applicable, `CORS_ALLOWED_ORIGINS`).
+   - *Deprecated / Transitional:* `SUPABASE_JWKS_URL` is retained only during migration/transition and will be removed once Supabase JWT verification is retired.
+3. **Database, Storage & Auth:**
+   - **Database & Storage:** Hosted on Supabase (ap-northeast-1 / Jakarta / Singapore regional cluster).
+   - **Identity & Auth:** Managed by Firebase Authentication (Firebase project with Email/Password provider enabled).
+
+---
+
+## 12. Open Architectural Decisions
+
+The following migration details remain open and require confirmation before implementation:
+1. **Existing User Migration:** Strategy for migrating or linking existing Supabase `auth.users` accounts to Firebase `firebase_uid` values.
+2. **Constraint Tightening:** Timing and rollout criteria for making `public.profiles.firebase_uid` `NOT NULL`.
+3. **Profile Provisioning Contract:** Exact Go backend endpoint path, payload schema, and idempotency rules for creating `public.profiles` after Firebase signup.
+4. **Token Revocation Checking:** Whether backend middleware should use standard Firebase ID Token verification or `VerifyIDTokenAndCheckRevoked` on sensitive routes.
+5. **Supabase Storage Authorization:** Exact Go backend mediation pattern (signed upload/download URLs vs. backend proxy) once Supabase Auth sessions are removed.
+6. **RLS Policy Cleanup:** Whether to keep minimal deny-all RLS policies on Supabase tables or redesign/remove legacy `auth.uid()` policies.
+7. **Legacy Object Retirement:** Cutover plan for dropping `auth.users` FK constraints, `public.handle_new_user()`, `on_auth_user_created`, and Supabase Custom Access Token Hook configurations.
+
+---
+
+## Revision History
+
+| Version | Date | Author | Summary |
+|---|---|---|---|
+| 2.1 | 20 November 2026 | Architecture Team | Approved baseline system architecture with Supabase Auth, Go backend, Supabase PostgreSQL, and Supabase Storage. |
+| 2.2 | 3 December 2026 | Architecture & Documentation Team | Aligned architecture to Firebase Authentication migration while retaining Supabase PostgreSQL, Supabase Storage, and Go backend; updated §1, §3, §5, §6.2, §7, §9, §11, and added §12 Open Architectural Decisions. |

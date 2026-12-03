@@ -1,8 +1,8 @@
 # Kostly — Product Requirements Document (PRD)
 
-**Version:** 2.0  
-**Status:** Approved Baseline — Full Feature & Domain Alignment  
-**Last updated:** 20 November 2026  
+**Version:** 2.1  
+**Status:** Approved Baseline — Firebase Authentication Migration Alignment  
+**Last updated:** 3 December 2026  
 
 ---
 
@@ -38,27 +38,24 @@ Kostly recognizes strictly **two** authenticated roles in the MVP:
 
 1. **Dedicated Registration Entry Points:** Owner and Tenant registration use distinct user interfaces and entry points to collect initial intent clearly.
 2. **Single Primary Role per Account:** In the MVP, a user account holds exactly one role (`OWNER` or `TENANT`). Role switching or dual-role accounts are not supported.
-3. **Automated Profile Provisioning via Trigger:**
-   - Registration executes via Supabase Auth.
-   - An `AFTER INSERT` PostgreSQL database trigger on `auth.users` creates the initial `public.profiles` record.
-   - The trigger runs with `SECURITY DEFINER` and a locked-down `search_path`.
-   - The trigger extracts the `role` from the user's signup metadata (`raw_user_meta_data->>'role'`).
-   - The trigger strictly validates that the role is either `OWNER` or `TENANT`. If the role is missing or invalid, the signup is rejected at the database level. No fallback or default role is permitted.
-4. **Server-Authoritative Role Authorization:** The Go backend validates the caller's JWT, derives the authenticated identity (`sub`), and reads the user's role from `public.profiles`. The backend never trusts client-supplied roles.
+3. **Identity Provider & Backend-Controlled Profile Provisioning:**
+   - User registration, email/password sign-in, session management, email verification, and password recovery execute via **Firebase Authentication**.
+   - Application profile provisioning (`public.profiles`) is owned and controlled by the **Go backend** (replacing the legacy Supabase `auth.users` database trigger).
+   - The backend strictly validates that the assigned role is either `OWNER` or `TENANT`. If the role is missing or invalid, profile provisioning is rejected. No fallback or default role is permitted.
+4. **Server-Authoritative Role Authorization:** The Go backend verifies the caller's Firebase ID Token, derives the authenticated `firebase_uid`, resolves the corresponding `public.profiles` record in PostgreSQL, and reads the user's authoritative role. The backend never trusts client-supplied roles or unverified token claims.
 5. **Mandatory Email Verification:**
    - Email verification is required before any user can access protected application features.
-   - Both the frontend application router and the Go backend authorization layer enforce verified email status (`email_confirmed_at IS NOT NULL` / verified JWT claim).
+   - Both the frontend application router and the Go backend authorization layer enforce verified email status (`email_verified == true` in the verified Firebase ID Token).
    - Users with unverified emails can only access the verification pending screen and trigger verification email resends.
 6. **Credential & Account Lifecycle Operations:**
-   - **Email Verification, Forgot Password, and Password Reset:** Handled via Supabase Auth native email infrastructure.
-   - **Change Password:** Requires the user to provide their old password, new password, and confirmation of the new password.
-   - **Change Email:** Requires confirmation of the user's current password.
+   - **Email Verification, Forgot Password, and Password Reset:** Handled via Firebase Authentication email workflows.
+   - **Change Password & Change Email:** Require recent credential verification (re-authentication) through the identity provider.
 7. **Inactivity Policy:** Kostly does not automatically deactivate or expire accounts due to inactivity.
 8. **Account Deactivation & Deletion Policy:**
    - **Accounts with Booking History:** Physical hard-deletion is prohibited to protect historical transactional and audit integrity. The profile is permanently deactivated (`is_active = false`, `deactivated_at = now()`).
    - **Permanent Deactivation:** Deactivated accounts cannot be reactivated by the user. If they wish to use Kostly again, they must register anew.
-   - **Email Reuse Allowance:** A user whose account has been permanently deactivated may reuse their email address to register a fresh account. The fresh account receives a brand-new UUID and profile; historical records remain permanently associated with the old profile UUID.
-   - *Technical requirement:* The backend architecture must safely manage Supabase Auth's unique email constraint during deactivation without destroying relational booking history.
+   - **Email Reuse Allowance:** A user whose account has been permanently deactivated may reuse their email address to register a fresh account. The fresh account receives a brand-new profile UUID; historical records remain permanently associated with the old profile UUID.
+   - *Technical requirement:* The backend architecture must safely manage identity-provider account deactivation/email constraints (replacing the legacy Supabase Auth Admin API flow) without destroying relational booking history.
 
 ---
 
@@ -226,3 +223,12 @@ To maintain trust, compliance, and accurate listings, Kostly provides an integra
 - Automated multi-currency conversions (all IDR).
 - Custom Admin Dashboard application (managed via Supabase Studio).
 - Multi-member owner teams or agency role hierarchies.
+
+---
+
+## Revision History
+
+| Version | Date | Summary |
+|---|---|---|
+| 2.0 | 20 November 2026 | Approved Baseline — Full Feature & Domain Alignment |
+| 2.1 | 3 December 2026 | Migrated authentication requirements from Supabase Auth to Firebase Authentication with backend-controlled profile provisioning |

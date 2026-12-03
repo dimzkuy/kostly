@@ -59,7 +59,7 @@ Kostly involves several engineering challenges beyond basic CRUD operations:
 - **Frontend:** React Native, Expo, TypeScript
 - **Backend:** Go, Gin
 - **Database:** PostgreSQL (Supabase)
-- **Authentication:** Supabase Auth
+- **Authentication:** Firebase Authentication
 - **Storage:** Supabase Storage
 
 ---

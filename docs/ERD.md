@@ -1,8 +1,8 @@
 # Kostly — Entity Relationship Design (ERD)
 
-**Version:** 2.0  
-**Status:** Approved Baseline — Full Feature & Domain Alignment  
-**Last updated:** 20 November 2026  
+**Version:** 2.1  
+**Status:** Approved Baseline — Firebase Authentication Migration Alignment  
+**Last updated:** 3 December 2026  
 
 ---
 
@@ -15,7 +15,7 @@
 - **Monetary Values:** Currency is strictly Indonesian Rupiah (**IDR**). All prices and sums use PostgreSQL **`BIGINT`** (no floating-point or fractional numbers).
 - **Status & Enums:** Enforced via `text` columns with explicit `CHECK (status IN (...))` constraints to maintain migration flexibility.
 - **Half-Open Intervals:** Rental bookings utilize half-open intervals: `[start_date, end_date)`.
-- **Identity Reference:** `profiles.id` is a 1:1 foreign key referencing Supabase Auth's `auth.users.id`.
+- **Identity Reference:** `profiles.id` (`uuid`) is preserved as the internal application primary key and foreign key target for all domain tables. External Firebase Authentication identity is mapped via `profiles.firebase_uid` (`text`, unique).
 - **Deliberate Deletion Behavior:** Avoid blanket `CASCADE` deletion on historical business entities (especially bookings and completed reports).
 
 ---
@@ -25,11 +25,18 @@
 ### 2.1. Core Entities
 
 #### `profiles`
-User profile associated with an authenticated Supabase user.
+User profile associated with an authenticated user.
+
+> [!NOTE]
+> **Target State vs. Transitional Migration State:**
+> - **Initial Migration (`000001`, Legacy/Transitional):** `profiles.id` currently carries `REFERENCES auth.users(id) ON DELETE CASCADE` from the original Supabase Auth design. Because Firebase Authentication users do not exist in Supabase's `auth.users`, a subsequent migration is required to drop the `auth.users` foreign key (and `on_auth_user_created` trigger) and add `firebase_uid`.
+> - **Transitional State:** `firebase_uid` is nullable during migration so existing `profiles` rows remain valid without deleting historical records.
+> - **Target Invariant:** All newly provisioned Firebase users must have a unique, non-null `firebase_uid` populated by the Go backend provisioning flow.
 
 | Column | Type | Nullable | Notes |
 |---|---|---|---|
-| `id` | `uuid` | No | PK. Foreign Key → `auth.users(id) ON DELETE CASCADE` |
+| `id` | `uuid` | No | PK (preserved). Target: `DEFAULT gen_random_uuid()` once `auth.users` FK is removed |
+| `firebase_uid` | `text` | Yes (Transitional) | Unique external Firebase Authentication UID (`UNIQUE`). Required for all newly provisioned Firebase users |
 | `role` | `text` | No | `CHECK (role IN ('OWNER', 'TENANT'))` |
 | `full_name` | `text` | No | User full name |
 | `phone` | `text` | Yes | Contact phone number |
@@ -41,6 +48,7 @@ User profile associated with an authenticated Supabase user.
 
 * **Indexes:**
   * `CREATE INDEX idx_profiles_role ON profiles(role);`
+  * `CREATE UNIQUE INDEX idx_profiles_firebase_uid ON profiles(firebase_uid) WHERE firebase_uid IS NOT NULL;` (target unique identity mapping)
 
 ---
 
@@ -406,7 +414,7 @@ Private statements submitted by the Owner regarding a report.
 
 ## 3. Entity Relationships & Cardinality
 
-- `auth.users` 1 ── 1 `profiles`
+- *Legacy / Transitional:* `auth.users` 1 ── 1 `profiles` (being replaced by `profiles.firebase_uid` mapping to external Firebase Authentication)
 - `profiles` (Owner) 1 ── * `properties`
 - `properties` 1 ── * `property_images`
 - `properties` * ── * `facilities` (via `property_facilities`)
@@ -460,3 +468,10 @@ erDiagram
         text status
     }
 ```
+
+## Revision History
+
+| Version | Date | Author | Summary |
+|---|---|---|---|
+| 2.0 | 20 November 2026 | Architecture & Database Team | Approved baseline ERD aligned with `000001_init_schema.up.sql` and Supabase Auth identity model. |
+| 2.1 | 3 December 2026 | Architecture & Documentation Team | Added `firebase_uid` identity mapping on `public.profiles`, unique index `idx_profiles_firebase_uid`, transitional nullable note, and marked `auth.users` relationship as legacy/transitional for Firebase Authentication migration. |

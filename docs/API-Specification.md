@@ -1,8 +1,8 @@
 # Kostly — REST API Specification
 
-**Version:** 2.0  
-**Status:** Approved Baseline — Full Feature & Domain Alignment  
-**Last updated:** 20 November 2026  
+**Version:** 2.1  
+**Status:** Approved Baseline — Firebase Authentication Migration Alignment  
+**Last updated:** 3 December 2026  
 
 ---
 
@@ -11,10 +11,11 @@
 - **Base URL:** `/api/v1`
 - **Protocol:** HTTPS (enforced in deployed environments)
 - **Format:** JSON (`Content-Type: application/json; charset=utf-8`)
-- **Authentication:** Supabase Access Token provided via HTTP header:
+- **Authentication:** Firebase ID Token provided via HTTP header:
   ```http
-  Authorization: Bearer <supabase_jwt_access_token>
+  Authorization: Bearer <firebase_id_token>
   ```
+  *(Legacy / Transitional: Supabase JWT access tokens are deprecated and will be retired once Firebase Authentication cutover completes.)*
 - **Resource Identifiers:** UUID v4 format.
 - **Timestamps:** ISO 8601 / RFC 3339 in UTC (`YYYY-MM-DDTHH:MM:SSZ`).
 - **Calendar Dates:** `YYYY-MM-DD`.
@@ -72,7 +73,7 @@
 | `201 Created` | Successful creation of a resource. |
 | `204 No Content` | Successful operation with empty body. |
 | `400 Bad Request` | Malformed JSON or syntax failure. |
-| `401 Unauthorized` | Missing, expired, or invalid Supabase JWT. |
+| `401 Unauthorized` | Missing, expired, or invalid Firebase ID Token (or legacy Supabase JWT during transition). |
 | `403 Forbidden` | Authenticated, but lacking permission or unverified email. |
 | `404 Not Found` | Target resource does not exist or hidden by security scope. |
 | `409 Conflict` | Business conflict (e.g. overlapping booking, duplicate request). |
@@ -102,11 +103,11 @@
 ### Authentication & Profile (`/me`)
 | Method | Endpoint | Role | Description |
 |---|---|---|---|
-| `GET` | `/me` | Authenticated | Get caller profile & role |
+| `GET` | `/me` | Authenticated | Get caller profile & role (resolved via `firebase_uid`) |
 | `PATCH` | `/me` | Authenticated | Update permitted profile fields |
-| `POST` | `/me/change-password` | Authenticated | Change password (old, new, confirm) |
-| `POST` | `/me/change-email` | Authenticated | Change email (requires current password) |
-| `POST` | `/me/deactivate` | Authenticated | Permanently deactivate account |
+| `POST` | `/me/change-password` | Authenticated | Change password *(subject to Firebase Auth migration decision; see §4.1)* |
+| `POST` | `/me/change-email` | Authenticated | Change email *(subject to Firebase Auth migration decision; see §4.1)* |
+| `POST` | `/me/deactivate` | Authenticated | Permanently deactivate account and release email via Firebase Admin SDK |
 
 ### Property Discovery (Public / Authenticated)
 | Method | Endpoint | Role | Description |
@@ -182,8 +183,16 @@
 
 ### 4.1. Account & Profile
 
+> [!NOTE]
+> **Authentication & Provisioning Alignment (Firebase Migration):**
+> - Protected endpoints verify the **Firebase ID Token** in `Authorization: Bearer <firebase_id_token>`, enforce `email_verified == true` (`403 EMAIL_VERIFICATION_REQUIRED` otherwise), and resolve the caller's internal `public.profiles.id` (`uuid`) via `firebase_uid`.
+> - **Open Implementation Decisions Requiring Confirmation:**
+>   1. **Backend Profile Provisioning Contract:** The exact endpoint path, request payload, and idempotency semantics for provisioning `public.profiles` after Firebase signup are not yet finalized and must be confirmed before backend/frontend implementation.
+>   2. **Password & Email Change Ownership:** Whether `POST /api/v1/me/change-password` and `POST /api/v1/me/change-email` remain Go backend endpoints (delegating to Firebase Admin SDK) or move to client-side Firebase Auth SDK flows (`updatePassword` / `verifyBeforeUpdateEmail`) requires final confirmation.
+>   3. **Token Revocation Checking:** Whether sensitive `/me/*` endpoints require `VerifyIDTokenAndCheckRevoked` is pending confirmation.
+
 #### `GET /api/v1/me`
-Returns the caller's profile and verified status.
+Returns the caller's profile and verified status (resolved from `public.profiles` using `firebase_uid` from the verified Firebase ID Token).
 
 **Response `200 OK`:**
 ```json
@@ -200,8 +209,11 @@ Returns the caller's profile and verified status.
   }
 }
 ```
+*(Note: The underlying database stores `avatar_path` and `updated_at`; `avatar_url` represents the backend-signed Supabase Storage URL when present.)*
 
 #### `POST /api/v1/me/change-password`
+*(Pending Firebase migration confirmation — may be handled client-side via Firebase Auth SDK or via Go backend + Firebase Admin SDK.)*
+
 **Request Payload:**
 ```json
 {
@@ -212,7 +224,7 @@ Returns the caller's profile and verified status.
 ```
 
 #### `POST /api/v1/me/deactivate`
-Permanently deactivates caller's account.
+Permanently deactivates caller's account (`is_active = false`, `deactivated_at = now()`) and coordinates Firebase Admin SDK user deactivation/email release while preserving `public.profiles.id` foreign key integrity.
 
 **Response `200 OK`:**
 ```json
@@ -469,3 +481,12 @@ Owner posts a statement to operators regarding the report.
   }
 }
 ```
+
+---
+
+## Revision History
+
+| Version | Date | Author | Summary |
+|---|---|---|---|
+| 2.0 | 20 November 2026 | Backend & API Team | Approved baseline REST API specification with Supabase JWT authentication. |
+| 2.1 | 3 December 2026 | Architecture & Documentation Team | Updated authentication header to Firebase ID Token (`Bearer <firebase_id_token>`), aligned `GET /api/v1/me` lookup via `firebase_uid`, updated `/me/deactivate` description, and documented open implementation decisions requiring confirmation. |
