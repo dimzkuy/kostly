@@ -102,6 +102,33 @@ func (m *mockAuthRepo) Provision(_ context.Context, id uuid.UUID, firebaseUID, r
 	return p, true, nil
 }
 
+func (m *mockAuthRepo) UpdateProfile(
+	_ context.Context,
+	userID uuid.UUID,
+	updateFullName bool,
+	fullName string,
+	updatePhone bool,
+	phone *string,
+) (*Profile, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	p, ok := m.profiles[userID]
+	if !ok {
+		return nil, ErrProfileNotFound
+	}
+	updated := *p
+	if updateFullName {
+		updated.FullName = fullName
+	}
+	if updatePhone {
+		updated.Phone = phone
+	}
+	updated.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	m.profiles[userID] = &updated
+	return &updated, nil
+}
+
 type mockMiddlewareProfileRepo struct {
 	profiles map[string]*middleware.Profile
 }
@@ -128,6 +155,7 @@ func setupTestEngine(fbClient middleware.FirebaseTokenClient, mwRepo middleware.
 	protected := api.Group("")
 	protected.Use(middleware.RequireVerifiedUser(verifier, mwRepo))
 	protected.GET("/me", h.GetMe)
+	protected.PATCH("/me", h.UpdateMe)
 
 	return r
 }
@@ -487,6 +515,161 @@ func TestProvisionEndpoint(t *testing.T) {
 		}
 		if strings.Contains(logged, "secret-bearer-token-do-not-log") {
 			t.Fatal("backend log must never contain raw bearer token")
+		}
+	})
+}
+
+func TestUpdateMeEndpoint(t *testing.T) {
+	ownerID := uuid.New()
+	now := time.Now().UTC().Truncate(time.Second)
+	const ownerUID = "fb-update-owner-uid"
+
+	fbClient := &mockFirebaseClient{
+		tokens: map[string]*fbauth.Token{
+			"owner-token": firebaseToken(ownerUID, true),
+		},
+	}
+
+	mwRepo := &mockMiddlewareProfileRepo{
+		profiles: map[string]*middleware.Profile{
+			ownerUID: {ID: ownerID, Role: middleware.RoleOwner, IsActive: true},
+		},
+	}
+
+	uidCopy := ownerUID
+	authRepo := &mockAuthRepo{
+		profiles: map[uuid.UUID]*Profile{
+			ownerID: {
+				ID:          ownerID,
+				FirebaseUID: &uidCopy,
+				Role:        "OWNER",
+				FullName:    "Owner Awal",
+				IsActive:    true,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			},
+		},
+		byFirebaseUID: map[string]*Profile{},
+	}
+
+	r := setupTestEngine(fbClient, mwRepo, authRepo)
+
+	t.Run("missing bearer token returns 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"phone":"+628123456789"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("empty update body returns 400 VALIDATION_ERROR", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("invalid phone returns 400 VALIDATION_ERROR", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"phone":"123"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("invalid full_name returns 400 VALIDATION_ERROR", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"full_name":""}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("partial phone update preserves full_name and persists phone", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"phone":" +62 812-3456-7890 "}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decoding response: %v", err)
+		}
+		if env.Data.FullName != "Owner Awal" {
+			t.Fatalf("expected omitted full_name to be preserved, got %q", env.Data.FullName)
+		}
+		if env.Data.Phone == nil || *env.Data.Phone != "+62 812-3456-7890" {
+			t.Fatalf("expected trimmed phone, got %v", env.Data.Phone)
+		}
+	})
+
+	t.Run("update full_name and ignore spoofed role or id", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"full_name":"  Owner Baru  ","role":"TENANT","id":"00000000-0000-0000-0000-000000000000"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decoding response: %v", err)
+		}
+		if env.Data.ID != ownerID || env.Data.Role != "OWNER" || env.Data.FullName != "Owner Baru" {
+			t.Fatalf("unexpected MeResponse: %+v", env.Data)
+		}
+		if env.Data.Phone == nil || *env.Data.Phone != "+62 812-3456-7890" {
+			t.Fatalf("expected omitted phone to remain preserved, got %v", env.Data.Phone)
+		}
+	})
+
+	t.Run("explicit empty phone clears phone to null", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"phone":""}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decoding response: %v", err)
+		}
+		if env.Data.Phone != nil {
+			t.Fatalf("expected cleared phone to be nil, got %q", *env.Data.Phone)
 		}
 	})
 }

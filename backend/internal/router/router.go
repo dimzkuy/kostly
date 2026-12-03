@@ -22,9 +22,17 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	}
 
 	r := gin.New()
+	r.HandleMethodNotAllowed = true
 	r.Use(gin.Logger())
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS(cfg.CORSAllowedOrigins))
+
+	r.NoRoute(func(c *gin.Context) {
+		response.Error(c, http.StatusNotFound, "RESOURCE_NOT_FOUND", "Endpoint not found.")
+	})
+	r.NoMethod(func(c *gin.Context) {
+		response.Error(c, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "HTTP method is not allowed for this endpoint.")
+	})
 
 	// /health is intentionally outside /api/v1 so infrastructure probes
 	// (load balancers, container orchestrators) can reach it without an
@@ -47,6 +55,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 
 	api.POST("/auth/provision", middleware.RequireFirebaseToken(verifier), authHandler.Provision)
 	protected.GET("/me", authHandler.GetMe)
+	protected.PATCH("/me", authHandler.UpdateMe)
 
 	return r
 }

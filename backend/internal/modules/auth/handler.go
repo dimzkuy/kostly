@@ -81,6 +81,40 @@ func (h *Handler) Provision(c *gin.Context) {
 	response.Success(c, statusCode, result.Profile)
 }
 
+// UpdateMe handles PATCH /api/v1/me and updates the authenticated caller's permitted
+// profile fields (full_name and/or phone) in public.profiles.
+func (h *Handler) UpdateMe(c *gin.Context) {
+	authUser, ok := middleware.GetAuthUser(c)
+	if !ok {
+		response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Authentication required.")
+		return
+	}
+
+	var req UpdateMeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid JSON request body.")
+		return
+	}
+
+	updated, err := h.service.UpdateMe(c.Request.Context(), authUser, req)
+	if err != nil {
+		var valErr *ValidationError
+		if errors.As(err, &valErr) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed.", valErr.Details)
+			return
+		}
+		if errors.Is(err, ErrProfileNotFound) {
+			response.Error(c, http.StatusNotFound, "RESOURCE_NOT_FOUND", "User profile not found.")
+			return
+		}
+		logInternalAuthError("update_me", err)
+		response.InternalError(c)
+		return
+	}
+
+	response.Success(c, http.StatusOK, updated)
+}
+
 func logInternalAuthError(operation string, err error) {
 	if err == nil {
 		return

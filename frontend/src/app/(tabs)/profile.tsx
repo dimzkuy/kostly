@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -18,11 +19,17 @@ import { TabHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
+import {
+  computeFormattedPhoneCursor,
+  formatIndonesianPhone,
+  normalizePhoneNumber,
+} from '@/lib/phone-format';
 
 export default function ProfilSayaScreen() {
   const router = useRouter();
   const {
     user,
+    isAuthenticated,
     wishlistIds,
     bookings,
     switchDemoRole,
@@ -34,8 +41,12 @@ export default function ProfilSayaScreen() {
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState(user.fullName);
   const [editEmail, setEditEmail] = useState(user.email);
-  const [editPhone, setEditPhone] = useState(user.phone);
+  const [editPhone, setEditPhone] = useState(() => formatIndonesianPhone(user.phone));
+  const [phoneSelection, setPhoneSelection] = useState<{ start: number; end: number } | undefined>(
+    undefined
+  );
   const [editError, setEditError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -44,33 +55,62 @@ export default function ProfilSayaScreen() {
   };
 
   const openEditModal = () => {
+    const formattedPhone = formatIndonesianPhone(user.phone);
     setEditName(user.fullName);
     setEditEmail(user.email);
-    setEditPhone(user.phone);
+    setEditPhone(formattedPhone);
+    setPhoneSelection(undefined);
     setEditError(null);
     setEditOpen(true);
   };
 
-  const handleSaveProfile = () => {
-    if (!editName.trim()) {
-      setEditError('Nama lengkap wajib diisi.');
+  const handlePhoneChange = (nextText: string) => {
+    const formatted = formatIndonesianPhone(nextText);
+    const nextCursor = computeFormattedPhoneCursor(editPhone, nextText, formatted);
+    setEditPhone(formatted);
+    setPhoneSelection({ start: nextCursor, end: nextCursor });
+  };
+
+  const handleSaveProfile = async () => {
+    const cleanName = editName.trim();
+    const cleanEmail = editEmail.trim();
+    const normalizedPhone = normalizePhoneNumber(editPhone);
+
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      setEditError('Nama lengkap harus terdiri dari 2 hingga 100 karakter.');
       return;
     }
-    if (!editEmail.trim() || !editEmail.includes('@')) {
+    if (!isAuthenticated && (!cleanEmail || !cleanEmail.includes('@'))) {
       setEditError('Masukkan alamat email yang valid.');
       return;
     }
-    if (editPhone.trim().length < 8) {
-      setEditError('Nomor telepon minimal 8 karakter.');
-      return;
+    if (normalizedPhone) {
+      const digits = normalizedPhone.replace(/\D/g, '');
+      if (normalizedPhone.length > 20 || digits.length < 8 || digits.length > 15) {
+        setEditError('Nomor telepon harus berisi 8–15 digit angka yang valid.');
+        return;
+      }
     }
-    updateProfile({
-      fullName: editName,
-      email: editEmail,
-      phone: editPhone,
-    });
-    setEditOpen(false);
-    showToast('Informasi pribadi berhasil diperbarui.');
+
+    setEditError(null);
+    setSavingProfile(true);
+    try {
+      await updateProfile({
+        fullName: cleanName,
+        email: cleanEmail,
+        phone: normalizedPhone,
+      });
+      setEditOpen(false);
+      showToast('Informasi pribadi berhasil diperbarui.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal menyimpan informasi pribadi. Silakan coba lagi.';
+      setEditError(msg);
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const activeBookingsCount = bookings.filter(
@@ -339,13 +379,20 @@ export default function ProfilSayaScreen() {
         transparent
         visible={editOpen}
         animationType="fade"
-        onRequestClose={() => setEditOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setEditOpen(false)}>
-          <Pressable style={styles.editModalCard} onPress={() => {}}>
+        onRequestClose={() => {
+          if (!savingProfile) setEditOpen(false);
+        }}>
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => {
+            if (!savingProfile) setEditOpen(false);
+          }}>
+          <Pressable style={styles.editModalCard} onPress={() => { }}>
             <View style={styles.editModalHeader}>
               <Text style={styles.editModalTitle}>Edit Informasi Pribadi</Text>
               <Pressable
                 accessibilityLabel="Tutup"
+                disabled={savingProfile}
                 onPress={() => setEditOpen(false)}
                 style={styles.modalCloseBtn}>
                 <AppIcon name="close" size={20} color={Palette.neutral[500]} />
@@ -375,11 +422,12 @@ export default function ProfilSayaScreen() {
               <TextInput
                 value={editEmail}
                 onChangeText={setEditEmail}
+                editable={!isAuthenticated}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 placeholder="email@contoh.com"
                 placeholderTextColor={Palette.neutral[400]}
-                style={styles.editInput}
+                style={[styles.editInput, isAuthenticated && { opacity: 0.65 }]}
               />
             </View>
 
@@ -387,9 +435,12 @@ export default function ProfilSayaScreen() {
               <Text style={styles.editLabel}>Nomor Telepon / WhatsApp</Text>
               <TextInput
                 value={editPhone}
-                onChangeText={setEditPhone}
+                onChangeText={handlePhoneChange}
+                selection={phoneSelection}
+                onSelectionChange={(e) => setPhoneSelection(e.nativeEvent.selection)}
+                editable={!savingProfile}
                 keyboardType="phone-pad"
-                placeholder="+62 812-xxxx-xxxx"
+                placeholder="0812 3456 7890"
                 placeholderTextColor={Palette.neutral[400]}
                 style={styles.editInput}
               />
@@ -397,14 +448,20 @@ export default function ProfilSayaScreen() {
 
             <View style={styles.editActions}>
               <Pressable
+                disabled={savingProfile}
                 onPress={() => setEditOpen(false)}
                 style={({ pressed }) => [styles.editCancelBtn, pressed && styles.pressed]}>
                 <Text style={styles.editCancelText}>Batal</Text>
               </Pressable>
               <Pressable
-                onPress={handleSaveProfile}
+                disabled={savingProfile}
+                onPress={() => void handleSaveProfile()}
                 style={({ pressed }) => [styles.editSaveBtn, pressed && styles.pressed]}>
-                <Text style={styles.editSaveText}>Simpan</Text>
+                {savingProfile ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.editSaveText}>Simpan</Text>
+                )}
               </Pressable>
             </View>
           </Pressable>

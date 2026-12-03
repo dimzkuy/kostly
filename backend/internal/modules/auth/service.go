@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dimzkuy/kostly/internal/middleware"
@@ -12,8 +14,11 @@ import (
 )
 
 const (
-	minFullNameLen = 2
-	maxFullNameLen = 100
+	minFullNameLen   = 2
+	maxFullNameLen   = 100
+	minPhoneDigits   = 8
+	maxPhoneDigits   = 15
+	maxPhoneRawChars = 20
 )
 
 var (
@@ -57,10 +62,40 @@ type MeResponse struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// OptionalString distinguishes between an omitted JSON field, an explicit null,
+// and a string value.
+type OptionalString struct {
+	Set   bool
+	Value *string
+}
+
+// UnmarshalJSON records whether the field was present in JSON and decodes null or string.
+func (o *OptionalString) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	o.Value = &s
+	return nil
+}
+
+// UpdateMeRequest is the client payload for PATCH /api/v1/me.
+// Only full_name and phone are updatable; id, firebase_uid, role, and email are never accepted.
+type UpdateMeRequest struct {
+	FullName OptionalString `json:"full_name"`
+	Phone    OptionalString `json:"phone"`
+}
+
 // Service defines business operations for the auth module.
 type Service interface {
 	GetMe(ctx context.Context, authUser middleware.AuthUser) (*MeResponse, error)
 	Provision(ctx context.Context, claims middleware.VerifiedClaims, req ProvisionRequest) (*ProvisionResult, error)
+	UpdateMe(ctx context.Context, authUser middleware.AuthUser, req UpdateMeRequest) (*MeResponse, error)
 }
 
 type service struct {
@@ -123,6 +158,98 @@ func (s *service) Provision(ctx context.Context, claims middleware.VerifiedClaim
 		Profile: toMeResponse(profile, claims.EmailVerified),
 		Created: created,
 	}, nil
+}
+
+func (s *service) UpdateMe(ctx context.Context, authUser middleware.AuthUser, req UpdateMeRequest) (*MeResponse, error) {
+	if authUser.UserID == uuid.Nil {
+		return nil, errors.New("missing authenticated user ID")
+	}
+
+	updateFullName, fullName, updatePhone, phone, err := validateUpdateMeInput(req)
+	if err != nil {
+		return nil, err
+	}
+
+	profile, err := s.repo.UpdateProfile(ctx, authUser.UserID, updateFullName, fullName, updatePhone, phone)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil {
+		return nil, ErrProfileNotFound
+	}
+
+	return toMeResponse(profile, authUser.EmailVerified), nil
+}
+
+func validateUpdateMeInput(req UpdateMeRequest) (bool, string, bool, *string, error) {
+	details := make(map[string]string)
+
+	if !req.FullName.Set && !req.Phone.Set {
+		details["request"] = "At least one updatable field (full_name or phone) is required."
+		return false, "", false, nil, &ValidationError{Details: details}
+	}
+
+	var updateFullName bool
+	var fullName string
+	if req.FullName.Set {
+		updateFullName = true
+		if req.FullName.Value == nil {
+			details["full_name"] = "Full name cannot be null."
+		} else {
+			trimmed := strings.TrimSpace(*req.FullName.Value)
+			nameLen := utf8.RuneCountInString(trimmed)
+			if trimmed == "" {
+				details["full_name"] = "Full name is required."
+			} else if nameLen < minFullNameLen || nameLen > maxFullNameLen {
+				details["full_name"] = "Full name must be between 2 and 100 characters."
+			} else {
+				fullName = trimmed
+			}
+		}
+	}
+
+	var updatePhone bool
+	var phone *string
+	if req.Phone.Set {
+		updatePhone = true
+		if req.Phone.Value != nil {
+			trimmed := strings.TrimSpace(*req.Phone.Value)
+			if trimmed != "" {
+				if errMsg := validatePhone(trimmed); errMsg != "" {
+					details["phone"] = errMsg
+				} else {
+					phone = &trimmed
+				}
+			}
+		}
+	}
+
+	if len(details) > 0 {
+		return false, "", false, nil, &ValidationError{Details: details}
+	}
+
+	return updateFullName, fullName, updatePhone, phone, nil
+}
+
+func validatePhone(value string) string {
+	if utf8.RuneCountInString(value) > maxPhoneRawChars {
+		return "Phone number must be at most 20 characters."
+	}
+	digits := 0
+	for i, r := range value {
+		switch {
+		case unicode.IsDigit(r):
+			digits++
+		case r == '+' && i == 0:
+		case r == ' ' || r == '-' || r == '(' || r == ')':
+		default:
+			return "Phone number contains invalid characters."
+		}
+	}
+	if digits < minPhoneDigits || digits > maxPhoneDigits {
+		return "Phone number must contain between 8 and 15 digits."
+	}
+	return ""
 }
 
 func validateProvisionInput(req ProvisionRequest) (string, string, error) {

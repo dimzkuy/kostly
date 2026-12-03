@@ -48,6 +48,11 @@ export interface ProvisionProfilePayload {
   full_name: string;
 }
 
+export interface UpdateMePayload {
+  full_name?: string;
+  phone?: string | null;
+}
+
 function buildUrl(path: string): string {
   const base = ENV.apiBaseUrl.replace(/\/+$/, '');
   const cleanPath = path.replace(/^\/+/, '');
@@ -170,15 +175,35 @@ export async function apiRequest<T>(
     });
   }
 
+  if (res.status === 204 && !rawText.trim()) {
+    return undefined as T;
+  }
+
   let parsed: unknown = null;
   if (rawText.trim()) {
     try {
       parsed = safeParseJson(rawText);
     } catch {
+      if (!res.ok) {
+        const isUnauthorized = res.status === 401;
+        throw new ApiError({
+          kind: isUnauthorized ? 'unauthorized' : 'http',
+          status: res.status,
+          code: isUnauthorized
+            ? 'AUTH_REQUIRED'
+            : res.status === 404
+              ? 'RESOURCE_NOT_FOUND'
+              : 'HTTP_ERROR',
+          message:
+            res.status === 404
+              ? 'Endpoint server tidak ditemukan (404). Pastikan backend terbaru sedang berjalan.'
+              : `Permintaan gagal dengan status ${res.status}.`,
+        });
+      }
       throw new ApiError({
-        kind: res.status === 401 ? 'unauthorized' : 'parse',
+        kind: 'parse',
         status: res.status,
-        code: res.status === 401 ? 'AUTH_REQUIRED' : 'INVALID_RESPONSE',
+        code: 'INVALID_RESPONSE',
         message: 'Format respons server tidak valid.',
       });
     }
@@ -226,5 +251,17 @@ export function provisionProfile(
     signal,
     requiresAuth: true,
     forceRefreshToken: true,
+  });
+}
+
+export function updateMe(
+  payload: UpdateMePayload,
+  signal?: AbortSignal
+): Promise<BackendMeProfile> {
+  return apiRequest<BackendMeProfile>('/me', {
+    method: 'PATCH',
+    body: payload,
+    signal,
+    requiresAuth: true,
   });
 }

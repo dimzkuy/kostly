@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 
 import { INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
-import { ApiError, getMe } from '@/lib/api';
+import { ApiError, getMe, updateMe } from '@/lib/api';
 import { firebaseAuth } from '@/lib/firebase';
 import {
   clearRecoveryMarker,
@@ -51,7 +51,7 @@ interface AppContextValue {
   unreadNotifications: number;
   logout: () => Promise<void>;
   switchDemoRole: (role: UserRole) => void;
-  updateProfile: (params: { fullName: string; email: string; phone: string }) => void;
+  updateProfile: (params: { fullName: string; email: string; phone: string }) => Promise<void>;
   toggleWishlist: (propertyId: string) => void;
   createBookingRequest: (params: {
     property: PropertyItem;
@@ -397,7 +397,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (profile) return;
         setMockUser((prev) => ({ ...prev, role }));
       },
-      updateProfile: ({ fullName, email, phone }) => {
+      updateProfile: async ({ fullName, email, phone }) => {
+        if (firebaseAuth.currentUser) {
+          const trimmedName = fullName.trim();
+          const trimmedPhone = phone.trim();
+          const updated = await updateMe({
+            full_name: trimmedName,
+            phone: trimmedPhone ? trimmedPhone : null,
+          });
+          setProfile(updated);
+          setProfileError(null);
+          return;
+        }
         setMockUser((prev) => {
           const cleanName = fullName.trim() || prev.fullName;
           return {
@@ -405,7 +416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             fullName: cleanName,
             initials: getInitials(cleanName),
             email: email.trim() || prev.email,
-            phone: phone.trim() || prev.phone,
+            phone: phone.trim(),
           };
         });
       },
