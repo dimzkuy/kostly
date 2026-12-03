@@ -1,6 +1,6 @@
 import { ENV } from '@/constants/env';
-import { supabase } from '@/lib/supabase';
-import type { BackendMeProfile } from '@/types/kostly';
+import { firebaseAuth } from '@/lib/firebase';
+import type { BackendMeProfile, UserRole } from '@/types/kostly';
 
 export type ApiErrorKind = 'unauthorized' | 'http' | 'network' | 'parse';
 
@@ -40,6 +40,12 @@ export interface ApiRequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   requiresAuth?: boolean;
+  forceRefreshToken?: boolean;
+}
+
+export interface ProvisionProfilePayload {
+  role: UserRole;
+  full_name: string;
 }
 
 function buildUrl(path: string): string {
@@ -63,6 +69,7 @@ export async function apiRequest<T>(
     headers: customHeaders = {},
     signal,
     requiresAuth = true,
+    forceRefreshToken = false,
   } = options;
 
   const headers: Record<string, string> = {
@@ -71,9 +78,8 @@ export async function apiRequest<T>(
   };
 
   if (requiresAuth) {
-    const { data, error } = await supabase.auth.getSession();
-    const accessToken = data.session?.access_token;
-    if (error || !accessToken) {
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) {
       throw new ApiError({
         kind: 'unauthorized',
         status: 401,
@@ -81,7 +87,40 @@ export async function apiRequest<T>(
         message: 'Sesi autentikasi tidak ditemukan.',
       });
     }
-    headers.Authorization = `Bearer ${accessToken}`;
+
+    let idToken: string;
+    try {
+      idToken = await currentUser.getIdToken(forceRefreshToken);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/network-request-failed') {
+        throw new ApiError({
+          kind: 'network',
+          status: 0,
+          code: 'NETWORK_ERROR',
+          message: 'Gagal terhubung ke Firebase untuk menyegarkan sesi.',
+        });
+      }
+      throw new ApiError({
+        kind: 'unauthorized',
+        status: 401,
+        code: 'AUTH_REQUIRED',
+        message: 'Sesi autentikasi tidak valid atau kedaluwarsa.',
+      });
+    }
+
+    if (!idToken) {
+      throw new ApiError({
+        kind: 'unauthorized',
+        status: 401,
+        code: 'AUTH_REQUIRED',
+        message: 'Token autentikasi tidak tersedia.',
+      });
+    }
+    headers.Authorization = `Bearer ${idToken}`;
   }
 
   let serializedBody: string | undefined;
@@ -107,6 +146,15 @@ export async function apiRequest<T>(
       status: 0,
       code: 'NETWORK_ERROR',
       message: 'Gagal terhubung ke server API.',
+    });
+  }
+
+  // If the backend rejects with 401 and we used a cached token, retry once with a
+  // force-refreshed Firebase ID Token to recover cleanly from mid-flight expiration.
+  if (res.status === 401 && requiresAuth && !forceRefreshToken && firebaseAuth.currentUser) {
+    return apiRequest<T>(path, {
+      ...options,
+      forceRefreshToken: true,
     });
   }
 
@@ -165,5 +213,18 @@ export function getMe(signal?: AbortSignal): Promise<BackendMeProfile> {
     method: 'GET',
     signal,
     requiresAuth: true,
+  });
+}
+
+export function provisionProfile(
+  payload: ProvisionProfilePayload,
+  signal?: AbortSignal
+): Promise<BackendMeProfile> {
+  return apiRequest<BackendMeProfile>('/auth/provision', {
+    method: 'POST',
+    body: payload,
+    signal,
+    requiresAuth: true,
+    forceRefreshToken: true,
   });
 }

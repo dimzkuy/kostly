@@ -44,6 +44,8 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	authRepo := auth.NewRepository(pool)
 	authService := auth.NewService(authRepo)
 	authHandler := auth.NewHandler(authService)
+
+	api.POST("/auth/provision", middleware.RequireFirebaseToken(verifier), authHandler.Provision)
 	protected.GET("/me", authHandler.GetMe)
 
 	return r

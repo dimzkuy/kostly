@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -17,19 +18,22 @@ var ErrProfileNotFound = errors.New("profile not found")
 
 // Profile represents a user profile row from public.profiles.
 type Profile struct {
-	ID         uuid.UUID
-	Role       string
-	FullName   string
-	Phone      *string
-	AvatarPath *string
-	IsActive   bool
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID          uuid.UUID
+	FirebaseUID *string
+	Role        string
+	FullName    string
+	Phone       *string
+	AvatarPath  *string
+	IsActive    bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // Repository defines persistence operations for the auth module.
 type Repository interface {
 	GetByID(ctx context.Context, userID uuid.UUID) (*Profile, error)
+	GetByFirebaseUID(ctx context.Context, firebaseUID string) (*Profile, error)
+	Provision(ctx context.Context, id uuid.UUID, firebaseUID, role, fullName string) (*Profile, bool, error)
 }
 
 type postgresRepository struct {
@@ -50,7 +54,7 @@ func (r *postgresRepository) GetByID(ctx context.Context, userID uuid.UUID) (*Pr
 	defer cancel()
 
 	const query = `
-		SELECT id, role, full_name, phone, avatar_path, is_active, created_at, updated_at
+		SELECT id, firebase_uid, role, full_name, phone, avatar_path, is_active, created_at, updated_at
 		FROM public.profiles
 		WHERE id = $1
 	`
@@ -58,6 +62,7 @@ func (r *postgresRepository) GetByID(ctx context.Context, userID uuid.UUID) (*Pr
 	var p Profile
 	err := r.pool.QueryRow(queryCtx, query, userID).Scan(
 		&p.ID,
+		&p.FirebaseUID,
 		&p.Role,
 		&p.FullName,
 		&p.Phone,
@@ -74,4 +79,90 @@ func (r *postgresRepository) GetByID(ctx context.Context, userID uuid.UUID) (*Pr
 	}
 
 	return &p, nil
+}
+
+func (r *postgresRepository) GetByFirebaseUID(ctx context.Context, firebaseUID string) (*Profile, error) {
+	if r.pool == nil {
+		return nil, errors.New("database pool is not initialized")
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
+	defer cancel()
+
+	const query = `
+		SELECT id, firebase_uid, role, full_name, phone, avatar_path, is_active, created_at, updated_at
+		FROM public.profiles
+		WHERE firebase_uid = $1
+	`
+
+	var p Profile
+	err := r.pool.QueryRow(queryCtx, query, firebaseUID).Scan(
+		&p.ID,
+		&p.FirebaseUID,
+		&p.Role,
+		&p.FullName,
+		&p.Phone,
+		&p.AvatarPath,
+		&p.IsActive,
+		&p.CreatedAt,
+		&p.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrProfileNotFound
+		}
+		return nil, err
+	}
+
+	return &p, nil
+}
+
+func (r *postgresRepository) Provision(ctx context.Context, id uuid.UUID, firebaseUID, role, fullName string) (*Profile, bool, error) {
+	if r.pool == nil {
+		return nil, false, errors.New("database pool is not initialized")
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
+	defer cancel()
+
+	const insertQuery = `
+		INSERT INTO public.profiles (id, firebase_uid, role, full_name)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (firebase_uid) WHERE firebase_uid IS NOT NULL DO NOTHING
+		RETURNING id, firebase_uid, role, full_name, phone, avatar_path, is_active, created_at, updated_at
+	`
+
+	var p Profile
+	err := r.pool.QueryRow(queryCtx, insertQuery, id, firebaseUID, role, fullName).Scan(
+		&p.ID,
+		&p.FirebaseUID,
+		&p.Role,
+		&p.FullName,
+		&p.Phone,
+		&p.AvatarPath,
+		&p.IsActive,
+		&p.CreatedAt,
+		&p.UpdatedAt,
+	)
+	if err == nil {
+		return &p, true, nil
+	}
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		existing, fetchErr := r.GetByFirebaseUID(ctx, firebaseUID)
+		if fetchErr != nil {
+			return nil, false, fetchErr
+		}
+		return existing, false, nil
+	}
+
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		existing, fetchErr := r.GetByFirebaseUID(ctx, firebaseUID)
+		if fetchErr == nil {
+			return existing, false, nil
+		}
+	}
+
+	return nil, false, err
 }

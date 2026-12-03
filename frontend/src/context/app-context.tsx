@@ -1,15 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import type { Session } from '@supabase/supabase-js';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 
 import { INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
 import { ApiError, getMe } from '@/lib/api';
+import { firebaseAuth } from '@/lib/firebase';
 import {
   clearRecoveryMarker,
   isRecoveryMarkerValidForUser,
   setRecoveryMarker,
 } from '@/lib/recovery-marker';
-import { supabase } from '@/lib/supabase';
 import type {
   BackendMeProfile,
   BookingItem,
@@ -33,10 +33,12 @@ export type ProfileSyncStatus = 'verified' | 'unverified' | 'error';
 interface AppContextValue {
   user: UserProfile;
   profile: BackendMeProfile | null;
-  session: Session | null;
+  firebaseUser: User | null;
   isAuthenticated: boolean;
   isAuthLoading: boolean;
   isProfileLoading: boolean;
+  isProvisioningPending: boolean;
+  setProvisioningPending: (pending: boolean) => void;
   isPasswordRecovery: boolean;
   emailVerificationRequired: boolean;
   profileError: string | null;
@@ -87,8 +89,9 @@ function getInitials(name: string): string {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [mockUser, setMockUser] = useState<UserProfile>(GUEST_FALLBACK_USER);
-  const [session, setSession] = useState<Session | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [isProvisioningPending, setProvisioningPending] = useState<boolean>(false);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [profile, setProfile] = useState<BackendMeProfile | null>(null);
   const [isProfileLoading, setIsProfileLoading] = useState<boolean>(false);
@@ -101,58 +104,111 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const profileRequestIdRef = useRef(0);
   const authSeqRef = useRef(0);
+  const inFlightProfileSyncRef = useRef<{
+    uid: string;
+    promise: Promise<ProfileSyncStatus>;
+  } | null>(null);
+  const isProvisioningPendingRef = useRef(false);
+
+  useEffect(() => {
+    isProvisioningPendingRef.current = isProvisioningPending;
+  }, [isProvisioningPending]);
+
+  const isTransientProfileError = (err: unknown): boolean => {
+    if (!(err instanceof ApiError)) return false;
+    return err.kind === 'network' || (err.kind === 'http' && err.status >= 500);
+  };
 
   const fetchBackendProfile = useCallback(async (signal?: AbortSignal): Promise<ProfileSyncStatus> => {
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) {
+      setProfile(null);
+      setEmailVerificationRequired(false);
+      setIsProfileLoading(false);
+      return 'error';
+    }
+
+    if (!currentUser.emailVerified) {
+      setProfile(null);
+      setEmailVerificationRequired(true);
+      setProfileError(null);
+      setIsProfileLoading(false);
+      return 'unverified';
+    }
+
+    if (inFlightProfileSyncRef.current && inFlightProfileSyncRef.current.uid === currentUser.uid) {
+      return inFlightProfileSyncRef.current.promise;
+    }
+
     const requestId = ++profileRequestIdRef.current;
     setIsProfileLoading(true);
     setProfileError(null);
 
-    try {
-      const me = await getMe(signal);
-      if (signal?.aborted || requestId !== profileRequestIdRef.current) return 'error';
-      setProfile(me);
-      const needsVerification = !me.email_verified;
-      setEmailVerificationRequired(needsVerification);
-      return needsVerification ? 'unverified' : 'verified';
-    } catch (err) {
-      if (signal?.aborted || requestId !== profileRequestIdRef.current) return 'error';
-      if (err instanceof DOMException && err.name === 'AbortError') return 'error';
-
-      if (err instanceof ApiError) {
-        if (err.kind === 'unauthorized') {
-          setProfile(null);
-          setEmailVerificationRequired(false);
-          setProfileError(null);
-          await clearRecoveryMarker();
-          setIsPasswordRecovery(false);
-          try {
-            await supabase.auth.signOut();
-          } finally {
-            if (requestId === profileRequestIdRef.current) {
-              setSession(null);
-            }
+    const runSync = async (): Promise<ProfileSyncStatus> => {
+      try {
+        let me: BackendMeProfile;
+        try {
+          me = await getMe(signal);
+        } catch (firstErr) {
+          if (signal?.aborted || requestId !== profileRequestIdRef.current) {
+            return inFlightProfileSyncRef.current?.promise ?? 'error';
           }
+          if (isTransientProfileError(firstErr)) {
+            me = await getMe(signal);
+          } else {
+            throw firstErr;
+          }
+        }
+
+        if (signal?.aborted || requestId !== profileRequestIdRef.current) {
+          return inFlightProfileSyncRef.current?.promise ?? 'error';
+        }
+        setProfile(me);
+        const needsVerification = !me.email_verified;
+        setEmailVerificationRequired(needsVerification);
+        setProfileError(null);
+        return needsVerification ? 'unverified' : 'verified';
+      } catch (err) {
+        if (signal?.aborted) return 'error';
+        if (err instanceof DOMException && err.name === 'AbortError') return 'error';
+        if (requestId !== profileRequestIdRef.current) {
+          return inFlightProfileSyncRef.current?.promise ?? 'error';
+        }
+
+        if (err instanceof ApiError) {
+          if (err.kind === 'unauthorized') {
+            setProfile(null);
+            setEmailVerificationRequired(false);
+            setProfileError(err.message);
+            return 'error';
+          }
+          if (err.status === 403 && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
+            setProfile(null);
+            setEmailVerificationRequired(true);
+            setProfileError(null);
+            return 'unverified';
+          }
+          setProfile(null);
+          setProfileError(err.message);
           return 'error';
         }
-        if (err.status === 403 && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
-          setProfile(null);
-          setEmailVerificationRequired(true);
-          setProfileError(null);
-          return 'unverified';
-        }
-        setProfile(null);
-        setProfileError(err.message);
-        return 'error';
-      }
 
-      setProfile(null);
-      setProfileError('Gagal memuat profil pengguna.');
-      return 'error';
-    } finally {
-      if (!signal?.aborted && requestId === profileRequestIdRef.current) {
-        setIsProfileLoading(false);
+        setProfile(null);
+        setProfileError('Gagal memuat profil akun dari server. Silakan coba lagi.');
+        return 'error';
+      } finally {
+        if (inFlightProfileSyncRef.current?.promise === syncPromise) {
+          inFlightProfileSyncRef.current = null;
+        }
+        if (!signal?.aborted && requestId === profileRequestIdRef.current) {
+          setIsProfileLoading(false);
+        }
       }
-    }
+    };
+
+    const syncPromise = runSync();
+    inFlightProfileSyncRef.current = { uid: currentUser.uid, promise: syncPromise };
+    return syncPromise;
   }, []);
 
   const clearProfileState = useCallback(() => {
@@ -169,111 +225,120 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     let mounted = true;
-    let authEventReceived = false;
+    let unsubscribe: (() => void) | undefined;
 
-    const applyAuthState = async (event: string, nextSession: Session | null) => {
-      const seq = ++authSeqRef.current;
-
-      if (!nextSession) {
-        clearProfileState();
-        await clearRecoveryMarker();
-        if (!mounted || seq !== authSeqRef.current) return;
-        setIsPasswordRecovery(false);
-        setSession(null);
-        setIsAuthLoading(false);
-        return;
+    const initAuth = async () => {
+      try {
+        await firebaseAuth.authStateReady();
+      } catch {
+        // Proceed to attach listener even if authStateReady rejects.
       }
+      if (!mounted) return;
 
-      if (event === 'PASSWORD_RECOVERY') {
-        await setRecoveryMarker(nextSession.user.id, nextSession.expires_at);
+      unsubscribe = onAuthStateChanged(firebaseAuth, async (nextUser) => {
+        const seq = ++authSeqRef.current;
+
+        if (!nextUser) {
+          inFlightProfileSyncRef.current = null;
+          clearProfileState();
+          await clearRecoveryMarker();
+          if (!mounted || seq !== authSeqRef.current) return;
+          setIsPasswordRecovery(false);
+          setFirebaseUser(null);
+          setIsAuthLoading(false);
+          return;
+        }
+
+        const hasValidMarker = await isRecoveryMarkerValidForUser(nextUser.uid);
         if (!mounted || seq !== authSeqRef.current) return;
-        setIsPasswordRecovery(true);
-        setSession(nextSession);
-        setIsAuthLoading(false);
-        return;
-      }
 
-      const hasValidMarker = await isRecoveryMarkerValidForUser(nextSession.user.id);
-      if (!mounted || seq !== authSeqRef.current) return;
-      setIsPasswordRecovery(hasValidMarker);
-      setSession(nextSession);
-      setIsAuthLoading(false);
+        setIsPasswordRecovery(hasValidMarker);
+        if (!isProvisioningPendingRef.current) {
+          if (!nextUser.emailVerified) {
+            setProfile(null);
+            setEmailVerificationRequired(true);
+            setProfileError(null);
+            setIsProfileLoading(false);
+          } else {
+            setEmailVerificationRequired(false);
+            setIsProfileLoading(true);
+          }
+        }
+        setFirebaseUser(nextUser);
+        setIsAuthLoading(false);
+      });
     };
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (!mounted) return;
-      authEventReceived = true;
-      void applyAuthState(event, nextSession);
-    });
-
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!mounted || authEventReceived) return;
-        void applyAuthState('INITIAL_SESSION', data.session ?? null);
-      })
-      .catch(() => {
-        if (!mounted || authEventReceived) return;
-        void applyAuthState('SIGNED_OUT', null);
-      });
+    void initAuth();
 
     return () => {
       mounted = false;
-      subscription.unsubscribe();
+      unsubscribe?.();
     };
   }, [clearProfileState]);
 
-  const sessionAccessToken = session?.access_token ?? null;
+  const firebaseUid = firebaseUser?.uid ?? null;
+  const firebaseEmailVerified = firebaseUser?.emailVerified ?? false;
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof window === 'undefined') {
       return;
     }
 
-    if (!sessionAccessToken) {
-      profileRequestIdRef.current += 1;
+    if (!firebaseUid || !firebaseEmailVerified || isProvisioningPending) {
       return;
     }
 
     const controller = new AbortController();
-    const timerId = setTimeout(() => {
+    queueMicrotask(() => {
       if (controller.signal.aborted) return;
       void fetchBackendProfile(controller.signal);
-    }, 0);
+    });
 
     return () => {
-      clearTimeout(timerId);
       controller.abort();
     };
-  }, [sessionAccessToken, fetchBackendProfile]);
+  }, [firebaseUid, firebaseEmailVerified, isProvisioningPending, fetchBackendProfile]);
 
   const refreshProfile = useCallback(async (): Promise<ProfileSyncStatus> => {
-    if (!sessionAccessToken) return 'error';
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) return 'error';
+
+    setIsProfileLoading(true);
+    setProfileError(null);
+
+    try {
+      await currentUser.reload();
+      await currentUser.getIdToken(true);
+      if (firebaseAuth.currentUser) {
+        setFirebaseUser(firebaseAuth.currentUser);
+      }
+    } catch {
+      setIsProfileLoading(false);
+      setProfileError('Gagal menyegarkan status verifikasi dari Firebase. Periksa koneksi internet Anda.');
+      return 'error';
+    }
+
+    // Clear any stale in-flight check started before reload/getIdToken(true)
+    // so GET /api/v1/me uses the newly refreshed token claims.
+    inFlightProfileSyncRef.current = null;
     return fetchBackendProfile();
-  }, [sessionAccessToken, fetchBackendProfile]);
+  }, [fetchBackendProfile]);
 
   const activatePasswordRecovery = useCallback(async () => {
-    let targetUserId = session?.user?.id;
-    let targetExpiresAt = session?.expires_at;
-    if (!targetUserId) {
-      const { data } = await supabase.auth.getSession();
-      targetUserId = data.session?.user?.id;
-      targetExpiresAt = data.session?.expires_at;
-    }
+    const targetUserId = firebaseAuth.currentUser?.uid;
     if (targetUserId) {
-      await setRecoveryMarker(targetUserId, targetExpiresAt);
+      await setRecoveryMarker(targetUserId);
     }
     setIsPasswordRecovery(true);
-  }, [session?.user?.id, session?.expires_at]);
+  }, []);
 
   const clearPasswordRecovery = useCallback(async () => {
     await clearRecoveryMarker();
     setIsPasswordRecovery(false);
   }, []);
 
-  const isAuthenticated = Boolean(session);
+  const isAuthenticated = Boolean(firebaseUser);
 
   const user = useMemo<UserProfile>(() => {
     if (!profile) {
@@ -283,21 +348,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       id: profile.id,
       fullName: profile.full_name,
       initials: getInitials(profile.full_name),
-      email: session?.user?.email ?? mockUser.email,
+      email: firebaseUser?.email ?? mockUser.email,
       phone: profile.phone ?? '',
       role: profile.role,
       isVerified: profile.email_verified && profile.is_active,
     };
-  }, [profile, session?.user?.email, mockUser]);
+  }, [profile, firebaseUser?.email, mockUser]);
 
   const value = useMemo<AppContextValue>(
     () => ({
       user,
       profile,
-      session,
+      firebaseUser,
       isAuthenticated,
       isAuthLoading,
       isProfileLoading,
+      isProvisioningPending,
+      setProvisioningPending,
       isPasswordRecovery,
       emailVerificationRequired,
       profileError,
@@ -311,12 +378,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       logout: async () => {
         profileRequestIdRef.current += 1;
         authSeqRef.current += 1;
+        setProvisioningPending(false);
         await clearRecoveryMarker();
         setIsPasswordRecovery(false);
         try {
-          await supabase.auth.signOut();
+          await signOut(firebaseAuth);
         } finally {
-          setSession(null);
+          setFirebaseUser(null);
           setProfile(null);
           setEmailVerificationRequired(false);
           setProfileError(null);
@@ -394,10 +462,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [
       user,
       profile,
-      session,
+      firebaseUser,
       isAuthenticated,
       isAuthLoading,
       isProfileLoading,
+      isProvisioningPending,
       isPasswordRecovery,
       emailVerificationRequired,
       profileError,

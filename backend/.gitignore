@@ -19,3 +19,6 @@ Thumbs.db
 
 # Test coverage
 coverage.out
+
+# JSON Service Account
+kostly-auth-firebase-adminsdk-fbsvc-8f34b32b7e.json

@@ -1,15 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import * as Linking from 'expo-linking';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { sendEmailVerification } from 'firebase/auth';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
@@ -18,18 +17,16 @@ import { StackHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { handleNativeAuthCallbackUrl } from '@/lib/auth-callback';
-import { supabase } from '@/lib/supabase';
+import { firebaseAuth } from '@/lib/firebase';
 
 export default function VerifyEmailScreen() {
   const router = useRouter();
-  const incomingUrl = Linking.useURL();
   const params = useLocalSearchParams<{ email?: string }>();
-  const { session, isProfileLoading, profileError, refreshProfile, logout } = useApp();
+  const { firebaseUser, isProfileLoading, profileError, refreshProfile, logout } = useApp();
 
   const targetEmail =
     (typeof params.email === 'string' && params.email.trim()) ||
-    session?.user?.email ||
+    firebaseUser?.email ||
     '';
 
   const [resending, setResending] = useState(false);
@@ -38,48 +35,35 @@ export default function VerifyEmailScreen() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (Platform.OS === 'web' || !incomingUrl) return;
-    let active = true;
-    void handleNativeAuthCallbackUrl(incomingUrl).then((res) => {
-      if (active && res.error) {
-        setErrorMsg(res.error);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [incomingUrl]);
-
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
   };
 
   const handleResend = async () => {
-    if (!targetEmail) {
-      setErrorMsg('Alamat email tidak tersedia. Silakan masuk atau daftar ulang.');
+    const currentUser = firebaseAuth.currentUser;
+    if (!currentUser) {
+      setErrorMsg('Sesi akun tidak ditemukan. Silakan masuk ulang untuk mengirim ulang email verifikasi.');
       return;
     }
 
     setErrorMsg(null);
     setResending(true);
     try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: targetEmail,
-      });
-      if (error) {
-        setErrorMsg(
-          error.message.toLowerCase().includes('rate limit')
-            ? 'Terlalu banyak permintaan. Tunggu beberapa saat sebelum mengirim ulang.'
-            : 'Gagal mengirim ulang email verifikasi. Coba lagi.'
-        );
-        return;
+      await sendEmailVerification(currentUser);
+      showToast(`Email verifikasi telah dikirim ulang ke ${targetEmail || currentUser.email || 'email Anda'}.`);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/too-many-requests') {
+        setErrorMsg('Terlalu banyak permintaan. Tunggu beberapa saat sebelum mengirim ulang.');
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+      } else {
+        setErrorMsg('Gagal mengirim ulang email verifikasi. Coba lagi.');
       }
-      showToast(`Email verifikasi telah dikirim ulang ke ${targetEmail}.`);
-    } catch {
-      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
     } finally {
       setResending(false);
     }
@@ -89,28 +73,27 @@ export default function VerifyEmailScreen() {
     setErrorMsg(null);
     setChecking(true);
     try {
-      if (session) {
-        const { error: refreshErr } = await supabase.auth.refreshSession();
-        if (refreshErr) {
-          setErrorMsg('Gagal menyegarkan sesi. Silakan masuk ulang atau coba lagi.');
-          return;
-        }
-        const status = await refreshProfile();
-        if (status === 'unverified') {
-          setErrorMsg(
-            'Email Anda masih belum terverifikasi. Silakan klik tautan verifikasi di kotak masuk atau folder spam.'
-          );
-          return;
-        }
-        if (status === 'error') {
-          setErrorMsg('Gagal memuat profil akun dari server. Silakan coba lagi.');
-          return;
-        }
+      const currentUser = firebaseAuth.currentUser;
+      if (!currentUser) {
+        router.replace(ROUTES.login);
         return;
       }
-      router.replace(ROUTES.login);
+
+      const status = await refreshProfile();
+      if (status === 'unverified') {
+        setErrorMsg(
+          'Email Anda masih belum terverifikasi. Silakan klik tautan verifikasi di kotak masuk atau folder spam.'
+        );
+        return;
+      }
+      if (status === 'error') {
+        setErrorMsg(
+          profileError ?? 'Gagal memuat profil akun dari server. Silakan coba lagi.'
+        );
+        return;
+      }
     } catch {
-      setErrorMsg('Gagal memeriksa status verifikasi. Coba lagi.');
+      setErrorMsg('Gagal memeriksa status verifikasi. Periksa koneksi internet Anda dan coba lagi.');
     } finally {
       setChecking(false);
     }
@@ -172,7 +155,7 @@ export default function VerifyEmailScreen() {
                 </View>
               ) : (
                 <Text style={styles.primaryBtnText}>
-                  {session ? 'Saya Sudah Verifikasi' : 'Lanjut ke Halaman Masuk'}
+                  {firebaseUser ? 'Saya Sudah Verifikasi' : 'Lanjut ke Halaman Masuk'}
                 </Text>
               )}
             </Pressable>

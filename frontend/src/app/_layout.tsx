@@ -44,6 +44,7 @@ function AuthNavigatorGate({ children }: { children: React.ReactNode }) {
     isAuthenticated,
     isAuthLoading,
     isProfileLoading,
+    isProvisioningPending,
     isPasswordRecovery,
     profile,
     emailVerificationRequired,
@@ -102,6 +103,10 @@ function AuthNavigatorGate({ children }: { children: React.ReactNode }) {
 
     if (isProfileLoading) return;
 
+    if (firstSegment === 'register' && isProvisioningPending) {
+      return;
+    }
+
     if (emailVerificationRequired) {
       if (!isVerifyEmailRoute) {
         router.replace(ROUTES.verifyEmail);
@@ -120,11 +125,13 @@ function AuthNavigatorGate({ children }: { children: React.ReactNode }) {
     isAuthenticated,
     isAuthLoading,
     isProfileLoading,
+    isProvisioningPending,
     isPasswordRecovery,
     hasPendingCallbackUrl,
     emailVerificationRequired,
     profileError,
     profile,
+    firstSegment,
     isGuestAuthRoute,
     isVerifyEmailRoute,
     isRecoveryRoute,

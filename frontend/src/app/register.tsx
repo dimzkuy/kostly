@@ -11,17 +11,42 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { createUserWithEmailAndPassword, sendEmailVerification } from 'firebase/auth';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
 import { Palette } from '@/constants/theme';
-import { supabase } from '@/lib/supabase';
+import { useApp } from '@/context/app-context';
+import { ApiError, provisionProfile } from '@/lib/api';
+import { firebaseAuth } from '@/lib/firebase';
 import type { UserRole } from '@/types/kostly';
+
+function mapFirebaseRegisterError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'Alamat email ini sudah terdaftar. Silakan masuk.';
+    case 'auth/invalid-email':
+      return 'Masukkan alamat email yang valid.';
+    case 'auth/weak-password':
+      return 'Kata sandi terlalu lemah. Gunakan minimal 8 karakter.';
+    case 'auth/network-request-failed':
+      return 'Gagal terhubung ke server. Periksa koneksi internet Anda.';
+    case 'auth/too-many-requests':
+      return 'Terlalu banyak percobaan. Tunggu beberapa saat sebelum mencoba lagi.';
+    default:
+      return 'Pendaftaran gagal. Periksa kembali data atau koneksi internet Anda.';
+  }
+}
 
 export default function RegisterScreen() {
   const router = useRouter();
+  const { setProvisioningPending } = useApp();
 
   const [role, setRole] = useState<UserRole>('TENANT');
   const [fullName, setFullName] = useState('');
@@ -34,6 +59,11 @@ export default function RegisterScreen() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [pendingProvision, setPendingProvision] = useState<{
+    role: UserRole;
+    fullName: string;
+    email: string;
+  } | null>(null);
 
   const strength = useMemo(() => {
     if (!password) return { level: 0, label: 'Min. 8 karakter', color: Palette.neutral[500] };
@@ -51,12 +81,63 @@ export default function RegisterScreen() {
   const passwordsMismatch =
     confirmPassword.length > 0 && password !== confirmPassword;
 
+  const completeProvisionAndRedirect = async (target: {
+    role: UserRole;
+    fullName: string;
+    email: string;
+  }) => {
+    await provisionProfile({
+      role: target.role,
+      full_name: target.fullName,
+    });
+    setPendingProvision(null);
+    setProvisioningPending(false);
+    setToastMsg('Akun berhasil didaftarkan! Silakan verifikasi email Anda.');
+    setTimeout(() => {
+      router.replace({
+        pathname: '/verify-email',
+        params: { email: target.email },
+      });
+    }, 450);
+  };
+
+  const handleRetryProvision = async () => {
+    if (!pendingProvision) return;
+    if (!firebaseAuth.currentUser) {
+      setPendingProvision(null);
+      setProvisioningPending(false);
+      setErrorMsg('Sesi pendaftaran tidak ditemukan. Silakan daftar atau masuk ulang.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      await completeProvisionAndRedirect(pendingProvision);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal menyiapkan profil akun di server. Periksa koneksi Anda dan coba lagi.';
+      setErrorMsg(
+        `Akun Firebase sudah dibuat, namun penyimpanan profil gagal: ${msg}`
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleRegister = async () => {
+    if (pendingProvision) {
+      await handleRetryProvision();
+      return;
+    }
+
     const cleanName = fullName.trim();
     const cleanEmail = email.trim();
 
-    if (!cleanName) {
-      setErrorMsg('Nama lengkap wajib diisi.');
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      setErrorMsg('Nama lengkap harus terdiri dari 2 hingga 100 karakter.');
       return;
     }
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -78,42 +159,46 @@ export default function RegisterScreen() {
 
     setErrorMsg(null);
     setSubmitting(true);
+    setProvisioningPending(true);
+
+    let firebaseCreated = false;
     try {
-      const { data, error } = await supabase.auth.signUp({
+      const credential = await createUserWithEmailAndPassword(
+        firebaseAuth,
+        cleanEmail,
+        password
+      );
+      firebaseCreated = true;
+
+      try {
+        await sendEmailVerification(credential.user);
+      } catch {
+        // Email verification can also be resent from /verify-email if initial send hits rate limit.
+      }
+
+      await completeProvisionAndRedirect({
+        role,
+        fullName: cleanName,
         email: cleanEmail,
-        password,
-        options: {
-          data: {
-            full_name: cleanName,
-            role,
-          },
-        },
       });
-
-      if (error) {
-        const msg = error.message.toLowerCase();
-        if (msg.includes('already registered') || msg.includes('already exists')) {
-          setErrorMsg('Alamat email ini sudah terdaftar. Silakan masuk.');
-          return;
-        }
-        setErrorMsg('Pendaftaran gagal. Periksa kembali data atau koneksi internet Anda.');
-        return;
+    } catch (err) {
+      if (firebaseCreated) {
+        setPendingProvision({
+          role,
+          fullName: cleanName,
+          email: cleanEmail,
+        });
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : 'Gagal menyiapkan profil akun di server.';
+        setErrorMsg(
+          `Akun Firebase berhasil dibuat dan email verifikasi dikirim, namun pembuatan profil gagal: ${msg} Klik tombol di bawah untuk mencoba lagi tanpa membuat akun baru.`
+        );
+      } else {
+        setProvisioningPending(false);
+        setErrorMsg(mapFirebaseRegisterError(err));
       }
-
-      if (!data.session) {
-        setToastMsg('Akun berhasil didaftarkan! Silakan verifikasi email Anda.');
-        setTimeout(() => {
-          router.replace({
-            pathname: '/verify-email',
-            params: { email: cleanEmail },
-          });
-        }, 450);
-        return;
-      }
-
-      setToastMsg('Akun berhasil didaftarkan! Memuat profil...');
-    } catch {
-      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
     } finally {
       setSubmitting(false);
     }
@@ -353,7 +438,9 @@ export default function RegisterScreen() {
                   <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
                   <>
-                    <Text style={styles.submitText}>Daftar Sekarang</Text>
+                    <Text style={styles.submitText}>
+                      {pendingProvision ? 'Coba Lagi Buat Profil' : 'Daftar Sekarang'}
+                    </Text>
                     <AppIcon name="arrow-forward" size={18} color="#FFFFFF" />
                   </>
                 )}

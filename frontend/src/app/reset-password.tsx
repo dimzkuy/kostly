@@ -26,7 +26,7 @@ export default function ResetPasswordScreen() {
   const router = useRouter();
   const incomingUrl = Linking.useURL();
   const {
-    session,
+    firebaseUser,
     isAuthLoading,
     isPasswordRecovery,
     activatePasswordRecovery,
@@ -75,7 +75,7 @@ export default function ResetPasswordScreen() {
 
   const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
   const passwordsMismatch = confirmPassword.length > 0 && password !== confirmPassword;
-  const canResetPassword = isPasswordRecovery && Boolean(session);
+  const canResetPassword = isPasswordRecovery && Boolean(firebaseUser);
 
   const handleCancelRecovery = async (target: typeof ROUTES.login | typeof ROUTES.forgotPassword) => {
     await clearPasswordRecovery();

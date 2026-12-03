@@ -17,6 +17,7 @@ import (
 )
 
 type authContextKey struct{}
+type verifiedClaimsContextKey struct{}
 
 const dbQueryTimeout = 5 * time.Second
 
@@ -95,6 +96,45 @@ func GetAuthUser(c *gin.Context) (AuthUser, bool) {
 	}
 	user, ok := c.Request.Context().Value(authContextKey{}).(AuthUser)
 	return user, ok
+}
+
+// GetVerifiedClaims safely retrieves verified Firebase token claims from the request context.
+func GetVerifiedClaims(c *gin.Context) (VerifiedClaims, bool) {
+	if c == nil || c.Request == nil {
+		return VerifiedClaims{}, false
+	}
+	claims, ok := c.Request.Context().Value(verifiedClaimsContextKey{}).(VerifiedClaims)
+	return claims, ok
+}
+
+// RequireFirebaseToken returns a Gin middleware that verifies the Bearer Firebase ID Token
+// without requiring an existing public.profiles row (used for profile provisioning).
+func RequireFirebaseToken(verifier TokenVerifier) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if verifier == nil {
+			response.InternalError(c)
+			c.Abort()
+			return
+		}
+
+		token, ok := extractBearerToken(c.GetHeader("Authorization"))
+		if !ok {
+			response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Missing or invalid authorization header.")
+			c.Abort()
+			return
+		}
+
+		claims, err := verifier.Verify(c.Request.Context(), token)
+		if err != nil || claims == nil {
+			logTokenVerificationFailure(err)
+			response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Invalid or expired access token.")
+			c.Abort()
+			return
+		}
+
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), verifiedClaimsContextKey{}, *claims))
+		c.Next()
+	}
 }
 
 // RequireVerifiedUser returns a Gin middleware that enforces:

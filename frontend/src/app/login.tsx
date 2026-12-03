@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { signInWithEmailAndPassword } from 'firebase/auth';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
@@ -18,12 +19,33 @@ import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { supabase } from '@/lib/supabase';
+import { firebaseAuth } from '@/lib/firebase';
 import type { UserRole } from '@/types/kostly';
+
+function mapFirebaseLoginError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Email atau kata sandi salah.';
+    case 'auth/user-disabled':
+      return 'Akun ini telah dinonaktifkan.';
+    case 'auth/too-many-requests':
+      return 'Terlalu banyak percobaan masuk. Tunggu beberapa saat lalu coba lagi.';
+    case 'auth/network-request-failed':
+      return 'Gagal terhubung ke server. Periksa koneksi internet Anda.';
+    default:
+      return 'Gagal masuk ke akun. Periksa kembali data atau koneksi Anda.';
+  }
+}
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { isAuthenticated, isProfileLoading } = useApp();
+  const { isAuthenticated, isProfileLoading, refreshProfile } = useApp();
 
   const [role, setRole] = useState<UserRole>('TENANT');
   const [email, setEmail] = useState('');
@@ -48,34 +70,38 @@ export default function LoginScreen() {
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
+      const credential = await signInWithEmailAndPassword(
+        firebaseAuth,
+        cleanEmail,
+        password
+      );
 
-      if (error) {
-        const msg = error.message.toLowerCase();
-        if (msg.includes('email not confirmed')) {
-          setToastMsg('Email belum diverifikasi. Mengarahkan ke halaman verifikasi...');
-          setTimeout(() => {
-            router.replace({
-              pathname: '/verify-email',
-              params: { email: cleanEmail },
-            });
-          }, 400);
-          return;
-        }
-        if (msg.includes('invalid login credentials')) {
-          setErrorMsg('Email atau kata sandi salah.');
-          return;
-        }
-        setErrorMsg('Gagal masuk ke akun. Periksa kembali data atau koneksi Anda.');
+      if (!credential.user.emailVerified) {
+        setToastMsg('Email belum diverifikasi. Mengarahkan ke halaman verifikasi...');
+        setTimeout(() => {
+          router.replace({
+            pathname: '/verify-email',
+            params: { email: cleanEmail },
+          });
+        }, 400);
         return;
       }
 
       setToastMsg('Berhasil masuk! Memuat profil akun...');
-    } catch {
-      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+      const status = await refreshProfile();
+      if (status === 'unverified') {
+        router.replace({
+          pathname: '/verify-email',
+          params: { email: cleanEmail },
+        });
+        return;
+      }
+      if (status === 'error') {
+        setToastMsg(null);
+        setErrorMsg('Gagal memuat profil akun dari server. Silakan coba lagi.');
+      }
+    } catch (err) {
+      setErrorMsg(mapFirebaseLoginError(err));
     } finally {
       setSubmitting(false);
     }

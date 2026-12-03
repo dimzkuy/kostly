@@ -52,3 +52,21 @@ func TestMeEndpointRequiresAuthentication(t *testing.T) {
 		t.Fatalf("expected /api/v1/me without token to return 401, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestProvisionEndpointRequiresAuthentication(t *testing.T) {
+	cfg := &config.Config{
+		AppEnv:             "test",
+		CORSAllowedOrigins: "http://localhost:8081",
+		FirebaseProjectID:  "kostly-test",
+	}
+
+	r := New(cfg, nil, &stubTokenVerifier{})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/provision", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected /api/v1/auth/provision without token to return 401, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+}
