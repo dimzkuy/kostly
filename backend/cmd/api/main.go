@@ -11,6 +11,8 @@ import (
 
 	"github.com/dimzkuy/kostly/internal/config"
 	"github.com/dimzkuy/kostly/internal/database"
+	"github.com/dimzkuy/kostly/internal/firebaseauth"
+	"github.com/dimzkuy/kostly/internal/middleware"
 	"github.com/dimzkuy/kostly/internal/router"
 	"github.com/dimzkuy/kostly/internal/shared/validator"
 )
@@ -25,8 +27,16 @@ func main() {
 	// Initialize custom validators against the Gin binding engine.
 	validator.Setup()
 
-	// Connect to the database. The pool is closed on shutdown via defer.
+	// Initialize Firebase Admin Auth client once and reuse across requests.
 	ctx := context.Background()
+	fbClient, err := firebaseauth.NewAuthClient(ctx, cfg)
+	if err != nil {
+		log.Fatalf("failed to initialize firebase auth: %v", err)
+	}
+	tokenVerifier := middleware.NewFirebaseTokenVerifier(fbClient, cfg.FirebaseProjectID, cfg.FirebaseCheckRevoked)
+	log.Printf("firebase auth initialized (project=%s, check_revoked=%t)", cfg.FirebaseProjectID, cfg.FirebaseCheckRevoked)
+
+	// Connect to the database. The pool is closed on shutdown via defer.
 	pool, err := database.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("failed to connect to database: %v", err)
@@ -36,7 +46,7 @@ func main() {
 
 	// Create the HTTP router. Gin mode, auth verifier, and pool are wired here
 	// without creating global database connections.
-	r := router.New(cfg, pool)
+	r := router.New(cfg, pool, tokenVerifier)
 
 	// Configure the HTTP server with explicit timeouts to guard against
 	// slow clients. ReadHeaderTimeout prevents slow-loris-style attacks.

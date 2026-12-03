@@ -10,10 +10,10 @@ import (
 
 	"github.com/dimzkuy/kostly/internal/shared/response"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	fbauth "firebase.google.com/go/v4/auth"
 )
 
 type authContextKey struct{}
@@ -31,6 +31,7 @@ const (
 // AuthUser represents the authenticated and authorized user stored in Gin context.
 type AuthUser struct {
 	UserID        uuid.UUID
+	FirebaseUID   string
 	Role          Role
 	EmailVerified bool
 }
@@ -42,12 +43,12 @@ type Profile struct {
 	IsActive bool
 }
 
-// ErrProfileNotFound is returned when no profile exists for the authenticated user ID.
+// ErrProfileNotFound is returned when no profile exists for the authenticated Firebase UID.
 var ErrProfileNotFound = errors.New("profile not found")
 
 // ProfileRepository retrieves authoritative user profiles from PostgreSQL.
 type ProfileRepository interface {
-	GetProfileByID(ctx context.Context, userID uuid.UUID) (*Profile, error)
+	GetProfileByFirebaseUID(ctx context.Context, firebaseUID string) (*Profile, error)
 }
 
 type postgresProfileRepository struct {
@@ -59,19 +60,23 @@ func NewPostgresProfileRepository(pool *pgxpool.Pool) ProfileRepository {
 	return &postgresProfileRepository{pool: pool}
 }
 
-func (r *postgresProfileRepository) GetProfileByID(ctx context.Context, userID uuid.UUID) (*Profile, error) {
+func (r *postgresProfileRepository) GetProfileByFirebaseUID(ctx context.Context, firebaseUID string) (*Profile, error) {
+	if r.pool == nil {
+		return nil, errors.New("database pool is not initialized")
+	}
+
 	queryCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
 	defer cancel()
 
 	const query = `
 		SELECT id, role, is_active
 		FROM public.profiles
-		WHERE id = $1
+		WHERE firebase_uid = $1
 	`
 
 	var profile Profile
 	var roleStr string
-	err := r.pool.QueryRow(queryCtx, query, userID).Scan(&profile.ID, &roleStr, &profile.IsActive)
+	err := r.pool.QueryRow(queryCtx, query, firebaseUID).Scan(&profile.ID, &roleStr, &profile.IsActive)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrProfileNotFound
@@ -94,9 +99,9 @@ func GetAuthUser(c *gin.Context) (AuthUser, bool) {
 
 // RequireVerifiedUser returns a Gin middleware that enforces:
 // 1. Bearer token extraction from Authorization header
-// 2. Supabase JWT verification via JWKS
+// 2. Firebase ID Token verification
 // 3. Verified email status
-// 4. Active profile with valid role (OWNER or TENANT) in public.profiles
+// 4. Active profile with valid role (OWNER or TENANT) in public.profiles via firebase_uid
 func RequireVerifiedUser(verifier TokenVerifier, profiles ProfileRepository) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if verifier == nil || profiles == nil {
@@ -114,7 +119,7 @@ func RequireVerifiedUser(verifier TokenVerifier, profiles ProfileRepository) gin
 
 		claims, err := verifier.Verify(c.Request.Context(), token)
 		if err != nil || claims == nil {
-			logJWTVerificationFailure(err)
+			logTokenVerificationFailure(err)
 			response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Invalid or expired access token.")
 			c.Abort()
 			return
@@ -126,7 +131,7 @@ func RequireVerifiedUser(verifier TokenVerifier, profiles ProfileRepository) gin
 			return
 		}
 
-		profile, err := profiles.GetProfileByID(c.Request.Context(), claims.UserID)
+		profile, err := profiles.GetProfileByFirebaseUID(c.Request.Context(), claims.FirebaseUID)
 		if err != nil {
 			if errors.Is(err, ErrProfileNotFound) {
 				response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Authenticated user profile not found.")
@@ -157,6 +162,7 @@ func RequireVerifiedUser(verifier TokenVerifier, profiles ProfileRepository) gin
 
 		authUser := AuthUser{
 			UserID:        profile.ID,
+			FirebaseUID:   claims.FirebaseUID,
 			Role:          profile.Role,
 			EmailVerified: claims.EmailVerified,
 		}
@@ -183,38 +189,34 @@ func extractBearerToken(header string) (string, bool) {
 	return token, true
 }
 
-func logJWTVerificationFailure(err error) {
+func logTokenVerificationFailure(err error) {
 	if gin.Mode() == gin.ReleaseMode {
 		return
 	}
 	if err == nil {
-		log.Printf("auth: jwt verification failed (reason=nil_claims)")
+		log.Printf("auth: token verification failed (reason=nil_claims)")
 		return
 	}
-	log.Printf("auth: jwt verification failed (reason=%s): %v", classifyJWTError(err), err)
+	log.Printf("auth: token verification failed (reason=%s): %v", classifyTokenError(err), err)
 }
 
-func classifyJWTError(err error) string {
+func classifyTokenError(err error) string {
 	switch {
-	case errors.Is(err, jwt.ErrTokenExpired):
+	case fbauth.IsIDTokenExpired(err):
 		return "expired_token"
-	case errors.Is(err, errKeyNotFound) || strings.Contains(err.Error(), "kid header"):
-		return "missing_or_unknown_kid"
-	case strings.Contains(err.Error(), "JWKS"):
-		return "jwks_failure"
-	case strings.Contains(err.Error(), "signing method") ||
-		strings.Contains(err.Error(), "algorithm") ||
-		errors.Is(err, jwt.ErrTokenUnverifiable):
-		return "incompatible_algorithm_or_key"
-	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
-		return "invalid_signature"
-	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
-		return "issuer_mismatch"
-	case errors.Is(err, jwt.ErrTokenInvalidAudience):
-		return "audience_mismatch"
-	case strings.Contains(err.Error(), "invalid subject UUID"):
-		return "invalid_subject_uuid"
-	default:
+	case fbauth.IsIDTokenRevoked(err):
+		return "revoked_token"
+	case errors.Is(err, errProjectMismatch):
+		return "project_or_audience_mismatch"
+	case errors.Is(err, errMissingFirebaseUID):
+		return "missing_firebase_uid"
+	case errors.Is(err, errEmptyToken):
+		return "empty_token"
+	case fbauth.IsIDTokenInvalid(err):
 		return "invalid_token"
+	case fbauth.IsCertificateFetchFailed(err):
+		return "certificate_fetch_failed"
+	default:
+		return "verification_failed"
 	}
 }

@@ -14,8 +14,9 @@ type Config struct {
 	AppPort     string
 	DatabaseURL string
 
-	SupabaseURL     string
-	SupabaseJWKSURL string
+	FirebaseProjectID       string
+	FirebaseCredentialsFile string
+	FirebaseCheckRevoked    bool
 
 	CORSAllowedOrigins string
 }
@@ -33,12 +34,13 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		AppEnv:             getEnv("APP_ENV", "development"),
-		AppPort:            getEnv("APP_PORT", "8080"),
-		DatabaseURL:        os.Getenv("DATABASE_URL"),
-		SupabaseURL:        os.Getenv("SUPABASE_URL"),
-		SupabaseJWKSURL:    os.Getenv("SUPABASE_JWKS_URL"),
-		CORSAllowedOrigins: getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:8081"),
+		AppEnv:                  getEnv("APP_ENV", "development"),
+		AppPort:                 getEnv("APP_PORT", "8080"),
+		DatabaseURL:             os.Getenv("DATABASE_URL"),
+		FirebaseProjectID:       os.Getenv("FIREBASE_PROJECT_ID"),
+		FirebaseCredentialsFile: os.Getenv("FIREBASE_CREDENTIALS_FILE"),
+		FirebaseCheckRevoked:    strings.EqualFold(os.Getenv("FIREBASE_CHECK_REVOKED"), "true"),
+		CORSAllowedOrigins:      getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:8081"),
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -55,15 +57,22 @@ func (c *Config) validate() error {
 	if c.DatabaseURL == "" {
 		missing = append(missing, "DATABASE_URL")
 	}
-	if c.SupabaseURL == "" {
-		missing = append(missing, "SUPABASE_URL")
-	}
-	if c.SupabaseJWKSURL == "" {
-		missing = append(missing, "SUPABASE_JWKS_URL")
+	if c.FirebaseProjectID == "" {
+		missing = append(missing, "FIREBASE_PROJECT_ID")
 	}
 
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
+	}
+
+	if c.FirebaseCredentialsFile != "" {
+		info, err := os.Stat(c.FirebaseCredentialsFile)
+		if err != nil {
+			return fmt.Errorf("invalid FIREBASE_CREDENTIALS_FILE: %w", err)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("invalid FIREBASE_CREDENTIALS_FILE: path points to a directory")
+		}
 	}
 
 	return nil
@@ -74,9 +83,4 @@ func getEnv(key, fallback string) string {
 		return val
 	}
 	return fallback
-}
-
-// SupabaseIssuer returns the expected JWT issuer URL for the configured Supabase project.
-func (c *Config) SupabaseIssuer() string {
-	return strings.TrimRight(c.SupabaseURL, "/") + "/auth/v1"
 }

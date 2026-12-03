@@ -1,22 +1,30 @@
 package router
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/dimzkuy/kostly/internal/config"
+	"github.com/dimzkuy/kostly/internal/middleware"
 )
+
+type stubTokenVerifier struct{}
+
+func (s *stubTokenVerifier) Verify(_ context.Context, _ string) (*middleware.VerifiedClaims, error) {
+	return nil, errors.New("invalid token")
+}
 
 func TestHealthEndpointRemainsPublic(t *testing.T) {
 	cfg := &config.Config{
 		AppEnv:             "test",
 		CORSAllowedOrigins: "http://localhost:8081",
-		SupabaseURL:        "https://example.supabase.co",
-		SupabaseJWKSURL:    "https://example.supabase.co/auth/v1/.well-known/jwks.json",
+		FirebaseProjectID:  "kostly-test",
 	}
 
-	r := New(cfg, nil)
+	r := New(cfg, nil, &stubTokenVerifier{})
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -31,11 +39,10 @@ func TestMeEndpointRequiresAuthentication(t *testing.T) {
 	cfg := &config.Config{
 		AppEnv:             "test",
 		CORSAllowedOrigins: "http://localhost:8081",
-		SupabaseURL:        "https://example.supabase.co",
-		SupabaseJWKSURL:    "https://example.supabase.co/auth/v1/.well-known/jwks.json",
+		FirebaseProjectID:  "kostly-test",
 	}
 
-	r := New(cfg, nil)
+	r := New(cfg, nil, &stubTokenVerifier{})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	rec := httptest.NewRecorder()

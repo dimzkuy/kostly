@@ -12,10 +12,9 @@ import (
 )
 
 // New creates and configures the Gin engine with middleware and routes.
-// cfg controls Gin mode, CORS origins, and Supabase JWT verification settings.
-// pool is injected here so that module constructors and auth middleware
-// receive it without creating global database connections.
-func New(cfg *config.Config, pool *pgxpool.Pool) *gin.Engine {
+// cfg controls Gin mode and CORS origins.
+// pool and verifier are injected here without creating global connections.
+func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifier) *gin.Engine {
 	if cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -36,7 +35,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) *gin.Engine {
 	_ = api // Public module routes (discovery, facilities) will be registered here.
 
 	authMiddleware := middleware.RequireVerifiedUser(
-		middleware.NewSupabaseJWTVerifier(cfg.SupabaseIssuer(), cfg.SupabaseJWKSURL),
+		verifier,
 		middleware.NewPostgresProfileRepository(pool),
 	)
 	protected := api.Group("")
