@@ -52,14 +52,15 @@ export default function ResetPasswordScreen() {
       setProcessingLink(true);
       setLinkError(null);
       void handleNativeAuthCallbackUrl(incomingUrl)
-        .then((res) => {
+        .then(async (res) => {
           if (!active) return;
           if (res.error) {
-            setLinkError(res.error);
+            await clearPasswordRecovery();
+            if (active) setLinkError(res.error);
             return;
           }
           if (res.handled && res.isRecovery) {
-            activatePasswordRecovery();
+            await activatePasswordRecovery();
           }
         })
         .finally(() => {
@@ -70,14 +71,21 @@ export default function ResetPasswordScreen() {
       active = false;
       clearTimeout(timerId);
     };
-  }, [incomingUrl, activatePasswordRecovery]);
+  }, [incomingUrl, activatePasswordRecovery, clearPasswordRecovery]);
 
   const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
   const passwordsMismatch = confirmPassword.length > 0 && password !== confirmPassword;
   const canResetPassword = isPasswordRecovery && Boolean(session);
 
+  const handleCancelRecovery = async (target: typeof ROUTES.login | typeof ROUTES.forgotPassword) => {
+    await clearPasswordRecovery();
+    await logout();
+    router.replace(target);
+  };
+
   const handleUpdatePassword = async () => {
     if (!canResetPassword) {
+      await clearPasswordRecovery();
       setErrorMsg('Sesi pemulihan tidak ditemukan atau sudah kedaluwarsa.');
       return;
     }
@@ -95,16 +103,22 @@ export default function ResetPasswordScreen() {
     try {
       const { error } = await supabase.auth.updateUser({ password });
       if (error) {
-        setErrorMsg(
-          error.message.toLowerCase().includes('same password')
-            ? 'Kata sandi baru harus berbeda dari kata sandi sebelumnya.'
-            : 'Gagal memperbarui kata sandi. Tautan pemulihan mungkin sudah kedaluwarsa.'
-        );
+        const msg = error.message.toLowerCase();
+        if (msg.includes('same password')) {
+          setErrorMsg('Kata sandi baru harus berbeda dari kata sandi sebelumnya.');
+          return;
+        }
+        if (msg.includes('session') || msg.includes('expired') || msg.includes('jwt')) {
+          await clearPasswordRecovery();
+          setLinkError('Sesi pemulihan sudah kedaluwarsa. Silakan ajukan tautan reset baru.');
+          return;
+        }
+        setErrorMsg('Gagal memperbarui kata sandi. Tautan pemulihan mungkin sudah kedaluwarsa.');
         return;
       }
 
       setCompleted(true);
-      clearPasswordRecovery();
+      await clearPasswordRecovery();
       await logout();
       router.replace(ROUTES.login);
     } catch {
@@ -160,15 +174,15 @@ export default function ResetPasswordScreen() {
                 </View>
 
                 <Pressable
-                  onPress={() => router.replace(ROUTES.forgotPassword)}
+                  onPress={() => void handleCancelRecovery(ROUTES.forgotPassword)}
                   style={({ pressed }) => [styles.submitBtn, pressed && styles.pressed]}>
                   <Text style={styles.submitText}>Minta Tautan Reset Baru</Text>
                 </Pressable>
 
                 <Pressable
-                  onPress={() => router.replace(ROUTES.login)}
-                  style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-                  <Text style={styles.secondaryBtnText}>Kembali ke Masuk</Text>
+                  onPress={() => void handleCancelRecovery(ROUTES.login)}
+                  style={({ pressed }) => [styles.linkBtn, pressed && styles.pressed]}>
+                  <Text style={styles.linkText}>Kembali ke Masuk</Text>
                 </Pressable>
               </View>
             ) : (
@@ -253,6 +267,13 @@ export default function ResetPasswordScreen() {
                   ) : (
                     <Text style={styles.submitText}>Simpan Kata Sandi Baru</Text>
                   )}
+                </Pressable>
+
+                <Pressable
+                  disabled={submitting}
+                  onPress={() => void handleCancelRecovery(ROUTES.login)}
+                  style={({ pressed }) => [styles.linkBtn, pressed && styles.pressed]}>
+                  <Text style={styles.linkText}>Batalkan</Text>
                 </Pressable>
               </View>
             )}
@@ -397,18 +418,16 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#FFFFFF',
   },
-  secondaryBtn: {
-    backgroundColor: Palette.neutral[100],
-    borderRadius: 12,
-    height: 46,
+  linkBtn: {
+    paddingVertical: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondaryBtnText: {
+  linkText: {
     fontSize: 14,
     fontFamily: 'Inter_600SemiBold',
     fontWeight: '600',
-    color: Palette.neutral[700],
+    color: Palette.primary[600],
   },
   loadingRow: {
     flexDirection: 'row',

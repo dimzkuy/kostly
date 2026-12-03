@@ -4,6 +4,11 @@ import type { Session } from '@supabase/supabase-js';
 
 import { INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
 import { ApiError, getMe } from '@/lib/api';
+import {
+  clearRecoveryMarker,
+  isRecoveryMarkerValidForUser,
+  setRecoveryMarker,
+} from '@/lib/recovery-marker';
 import { supabase } from '@/lib/supabase';
 import type {
   BackendMeProfile,
@@ -36,8 +41,8 @@ interface AppContextValue {
   emailVerificationRequired: boolean;
   profileError: string | null;
   refreshProfile: () => Promise<ProfileSyncStatus>;
-  activatePasswordRecovery: () => void;
-  clearPasswordRecovery: () => void;
+  activatePasswordRecovery: () => Promise<void>;
+  clearPasswordRecovery: () => Promise<void>;
   properties: PropertyItem[];
   wishlistIds: string[];
   bookings: BookingItem[];
@@ -95,6 +100,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [unreadNotifications, setUnreadNotifications] = useState(2);
 
   const profileRequestIdRef = useRef(0);
+  const authSeqRef = useRef(0);
 
   const fetchBackendProfile = useCallback(async (signal?: AbortSignal): Promise<ProfileSyncStatus> => {
     const requestId = ++profileRequestIdRef.current;
@@ -117,6 +123,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setProfile(null);
           setEmailVerificationRequired(false);
           setProfileError(null);
+          await clearRecoveryMarker();
+          setIsPasswordRecovery(false);
           try {
             await supabase.auth.signOut();
           } finally {
@@ -163,39 +171,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let mounted = true;
     let authEventReceived = false;
 
+    const applyAuthState = async (event: string, nextSession: Session | null) => {
+      const seq = ++authSeqRef.current;
+
+      if (!nextSession) {
+        clearProfileState();
+        await clearRecoveryMarker();
+        if (!mounted || seq !== authSeqRef.current) return;
+        setIsPasswordRecovery(false);
+        setSession(null);
+        setIsAuthLoading(false);
+        return;
+      }
+
+      if (event === 'PASSWORD_RECOVERY') {
+        await setRecoveryMarker(nextSession.user.id, nextSession.expires_at);
+        if (!mounted || seq !== authSeqRef.current) return;
+        setIsPasswordRecovery(true);
+        setSession(nextSession);
+        setIsAuthLoading(false);
+        return;
+      }
+
+      const hasValidMarker = await isRecoveryMarkerValidForUser(nextSession.user.id);
+      if (!mounted || seq !== authSeqRef.current) return;
+      setIsPasswordRecovery(hasValidMarker);
+      setSession(nextSession);
+      setIsAuthLoading(false);
+    };
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       authEventReceived = true;
-      if (event === 'PASSWORD_RECOVERY') {
-        setIsPasswordRecovery(true);
-      } else if (event === 'SIGNED_OUT') {
-        setIsPasswordRecovery(false);
-      }
-      setSession(nextSession);
-      if (!nextSession) {
-        clearProfileState();
-      }
-      setIsAuthLoading(false);
+      void applyAuthState(event, nextSession);
     });
 
     supabase.auth
       .getSession()
       .then(({ data }) => {
         if (!mounted || authEventReceived) return;
-        const nextSession = data.session ?? null;
-        setSession(nextSession);
-        if (!nextSession) {
-          clearProfileState();
-        }
-        setIsAuthLoading(false);
+        void applyAuthState('INITIAL_SESSION', data.session ?? null);
       })
       .catch(() => {
         if (!mounted || authEventReceived) return;
-        setSession(null);
-        clearProfileState();
-        setIsAuthLoading(false);
+        void applyAuthState('SIGNED_OUT', null);
       });
 
     return () => {
@@ -233,11 +254,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return fetchBackendProfile();
   }, [sessionAccessToken, fetchBackendProfile]);
 
-  const activatePasswordRecovery = useCallback(() => {
+  const activatePasswordRecovery = useCallback(async () => {
+    let targetUserId = session?.user?.id;
+    let targetExpiresAt = session?.expires_at;
+    if (!targetUserId) {
+      const { data } = await supabase.auth.getSession();
+      targetUserId = data.session?.user?.id;
+      targetExpiresAt = data.session?.expires_at;
+    }
+    if (targetUserId) {
+      await setRecoveryMarker(targetUserId, targetExpiresAt);
+    }
     setIsPasswordRecovery(true);
-  }, []);
+  }, [session?.user?.id, session?.expires_at]);
 
-  const clearPasswordRecovery = useCallback(() => {
+  const clearPasswordRecovery = useCallback(async () => {
+    await clearRecoveryMarker();
     setIsPasswordRecovery(false);
   }, []);
 
@@ -278,6 +310,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unreadNotifications,
       logout: async () => {
         profileRequestIdRef.current += 1;
+        authSeqRef.current += 1;
+        await clearRecoveryMarker();
         setIsPasswordRecovery(false);
         try {
           await supabase.auth.signOut();

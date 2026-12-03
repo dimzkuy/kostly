@@ -12,7 +12,7 @@ const isWebSSR = Platform.OS === 'web' && typeof window === 'undefined';
  * web storage operations safely no-op on the server and delegate to
  * AsyncStorage in browser and native environments.
  */
-const ssrSafeStorage: SupportedStorage = {
+export const ssrSafeStorage: SupportedStorage = {
   getItem: async (key: string): Promise<string | null> => {
     if (Platform.OS === 'web' && typeof window === 'undefined') {
       return null;
