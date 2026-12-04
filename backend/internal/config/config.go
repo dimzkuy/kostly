@@ -2,10 +2,19 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
+)
+
+const (
+	defaultAvatarBucket          = "user-avatar"
+	defaultAvatarSignedURLTTLSec = 900
+	maxAvatarSignedURLTTLSec     = 3600
 )
 
 // Config holds all application configuration loaded from environment variables.
@@ -17,6 +26,12 @@ type Config struct {
 	FirebaseProjectID       string
 	FirebaseCredentialsFile string
 	FirebaseCheckRevoked    bool
+
+	SupabaseURL                  string
+	SupabaseServiceRoleKey       string
+	SupabaseAvatarBucket         string
+	SupabaseAvatarSignedURLTTL   time.Duration
+	supabaseAvatarSignedTTLInput string
 
 	CORSAllowedOrigins string
 }
@@ -34,13 +49,17 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		AppEnv:                  getEnv("APP_ENV", "development"),
-		AppPort:                 getEnv("APP_PORT", "8080"),
-		DatabaseURL:             os.Getenv("DATABASE_URL"),
-		FirebaseProjectID:       os.Getenv("FIREBASE_PROJECT_ID"),
-		FirebaseCredentialsFile: os.Getenv("FIREBASE_CREDENTIALS_FILE"),
-		FirebaseCheckRevoked:    strings.EqualFold(os.Getenv("FIREBASE_CHECK_REVOKED"), "true"),
-		CORSAllowedOrigins:      getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:8081"),
+		AppEnv:                       getEnv("APP_ENV", "development"),
+		AppPort:                      getEnv("APP_PORT", "8080"),
+		DatabaseURL:                  os.Getenv("DATABASE_URL"),
+		FirebaseProjectID:            os.Getenv("FIREBASE_PROJECT_ID"),
+		FirebaseCredentialsFile:      os.Getenv("FIREBASE_CREDENTIALS_FILE"),
+		FirebaseCheckRevoked:         strings.EqualFold(os.Getenv("FIREBASE_CHECK_REVOKED"), "true"),
+		SupabaseURL:                  strings.TrimRight(strings.TrimSpace(os.Getenv("SUPABASE_URL")), "/"),
+		SupabaseServiceRoleKey:       strings.TrimSpace(os.Getenv("SUPABASE_SERVICE_ROLE_KEY")),
+		SupabaseAvatarBucket:         getEnv("SUPABASE_AVATAR_BUCKET", defaultAvatarBucket),
+		supabaseAvatarSignedTTLInput: strings.TrimSpace(os.Getenv("SUPABASE_AVATAR_SIGNED_URL_TTL_SECONDS")),
+		CORSAllowedOrigins:           getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:8081"),
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -75,7 +94,29 @@ func (c *Config) validate() error {
 		}
 	}
 
+	if c.SupabaseURL != "" {
+		parsed, err := url.ParseRequestURI(c.SupabaseURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("invalid SUPABASE_URL: must be a valid http or https URL")
+		}
+	}
+
+	ttlSec := defaultAvatarSignedURLTTLSec
+	if c.supabaseAvatarSignedTTLInput != "" {
+		parsedTTL, err := strconv.Atoi(c.supabaseAvatarSignedTTLInput)
+		if err != nil || parsedTTL <= 0 || parsedTTL > maxAvatarSignedURLTTLSec {
+			return fmt.Errorf("invalid SUPABASE_AVATAR_SIGNED_URL_TTL_SECONDS: must be between 1 and %d", maxAvatarSignedURLTTLSec)
+		}
+		ttlSec = parsedTTL
+	}
+	c.SupabaseAvatarSignedURLTTL = time.Duration(ttlSec) * time.Second
+
 	return nil
+}
+
+// StorageConfigured reports whether Supabase Storage credentials are configured.
+func (c *Config) StorageConfigured() bool {
+	return c != nil && c.SupabaseURL != "" && c.SupabaseServiceRoleKey != "" && c.SupabaseAvatarBucket != ""
 }
 
 func getEnv(key, fallback string) string {

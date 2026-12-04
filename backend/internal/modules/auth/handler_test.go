@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	fbauth "firebase.google.com/go/v4/auth"
 	"github.com/dimzkuy/kostly/internal/middleware"
+	"github.com/dimzkuy/kostly/internal/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -40,6 +42,7 @@ type mockAuthRepo struct {
 	profiles       map[uuid.UUID]*Profile
 	byFirebaseUID  map[string]*Profile
 	err            error
+	updateErr      error
 	lastID         uuid.UUID
 	provisionCalls int
 	simulateRace   bool
@@ -124,6 +127,24 @@ func (m *mockAuthRepo) UpdateProfile(
 	if updatePhone {
 		updated.Phone = phone
 	}
+	updated.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	m.profiles[userID] = &updated
+	return &updated, nil
+}
+
+func (m *mockAuthRepo) UpdateAvatarPath(_ context.Context, userID uuid.UUID, avatarPath *string) (*Profile, error) {
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
+	if m.err != nil {
+		return nil, m.err
+	}
+	p, ok := m.profiles[userID]
+	if !ok {
+		return nil, ErrProfileNotFound
+	}
+	updated := *p
+	updated.AvatarPath = avatarPath
 	updated.UpdatedAt = time.Now().UTC().Truncate(time.Second)
 	m.profiles[userID] = &updated
 	return &updated, nil
@@ -670,6 +691,282 @@ func TestUpdateMeEndpoint(t *testing.T) {
 		}
 		if env.Data.Phone != nil {
 			t.Fatalf("expected cleared phone to be nil, got %q", *env.Data.Phone)
+		}
+	})
+}
+
+type mockStorageClient struct {
+	objects     map[string]string
+	uploadErr   error
+	deleteErr   error
+	signErr     error
+	uploadCalls []string
+	deleteCalls []string
+}
+
+func (m *mockStorageClient) UploadObject(_ context.Context, bucket, objectPath, contentType string, _ []byte) error {
+	m.uploadCalls = append(m.uploadCalls, bucket+"/"+objectPath)
+	if m.uploadErr != nil {
+		return m.uploadErr
+	}
+	if m.objects == nil {
+		m.objects = make(map[string]string)
+	}
+	m.objects[objectPath] = contentType
+	return nil
+}
+
+func (m *mockStorageClient) DeleteObject(_ context.Context, bucket, objectPath string) error {
+	m.deleteCalls = append(m.deleteCalls, bucket+"/"+objectPath)
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
+	if m.objects == nil {
+		return storage.ErrObjectNotFound
+	}
+	if _, ok := m.objects[objectPath]; !ok {
+		return storage.ErrObjectNotFound
+	}
+	delete(m.objects, objectPath)
+	return nil
+}
+
+func (m *mockStorageClient) CreateSignedURL(_ context.Context, bucket, objectPath string, expiresIn time.Duration) (string, error) {
+	if m.signErr != nil {
+		return "", m.signErr
+	}
+	if m.objects == nil {
+		return "", storage.ErrObjectNotFound
+	}
+	if _, ok := m.objects[objectPath]; !ok {
+		return "", storage.ErrObjectNotFound
+	}
+	return "https://example.supabase.co/storage/v1/object/sign/" + bucket + "/" + objectPath + "?token=signed-" + expiresIn.String(), nil
+}
+
+func buildMultipartAvatarRequest(t *testing.T, urlPath, fieldName, filename string, content []byte) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile(fieldName, filename)
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatalf("Write part: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close multipart writer: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, urlPath, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return req
+}
+
+func TestAvatarEndpoints(t *testing.T) {
+	ownerID := uuid.New()
+	now := time.Now().UTC().Truncate(time.Second)
+	const ownerUID = "fb-avatar-owner-uid"
+
+	jpegBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 32)...)
+	pngBytes := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, make([]byte, 32)...)
+	webpBytes := append([]byte("RIFF\x24\x00\x00\x00WEBPVP8 "), make([]byte, 32)...)
+
+	fbClient := &mockFirebaseClient{
+		tokens: map[string]*fbauth.Token{
+			"owner-token": firebaseToken(ownerUID, true),
+		},
+	}
+
+	mwRepo := &mockMiddlewareProfileRepo{
+		profiles: map[string]*middleware.Profile{
+			ownerUID: {ID: ownerID, Role: middleware.RoleOwner, IsActive: true},
+		},
+	}
+
+	uidCopy := ownerUID
+	authRepo := &mockAuthRepo{
+		profiles: map[uuid.UUID]*Profile{
+			ownerID: {
+				ID:          ownerID,
+				FirebaseUID: &uidCopy,
+				Role:        "OWNER",
+				FullName:    "Owner Avatar",
+				IsActive:    true,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			},
+		},
+		byFirebaseUID: map[string]*Profile{},
+	}
+
+	store := &mockStorageClient{objects: make(map[string]string)}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	verifier := middleware.NewFirebaseTokenVerifier(fbClient, testFirebaseProjectID, false)
+	protected := r.Group("/api/v1")
+	protected.Use(middleware.RequireVerifiedUser(verifier, mwRepo))
+	svc := NewServiceWithStorage(authRepo, store, "user-avatar", 15*time.Minute)
+	h := NewHandler(svc)
+	protected.GET("/me", h.GetMe)
+	protected.POST("/me/avatar", h.UploadAvatar)
+	protected.DELETE("/me/avatar", h.DeleteAvatar)
+
+	t.Run("unauthenticated upload returns 401", func(t *testing.T) {
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "photo.jpg", jpegBytes)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d", rec.Code)
+		}
+	})
+
+	t.Run("unsupported MIME disguised as .jpg is rejected with 400", func(t *testing.T) {
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "fake.jpg", []byte("plain text not an image"))
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("file larger than 10 MB is rejected with 413", func(t *testing.T) {
+		oversized := make([]byte, MaxAvatarSizeBytes+10)
+		copy(oversized, jpegBytes)
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "big.jpg", oversized)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected 413, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	var firstPath string
+	t.Run("upload JPEG succeeds and isolates path under profile ID", func(t *testing.T) {
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "../../evil.jpg", jpegBytes)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if env.Data.AvatarPath == nil || !strings.HasPrefix(*env.Data.AvatarPath, ownerID.String()+"/") || !strings.HasSuffix(*env.Data.AvatarPath, ".jpg") {
+			t.Fatalf("unexpected avatar_path: %v", env.Data.AvatarPath)
+		}
+		if env.Data.AvatarURL == nil || !strings.Contains(*env.Data.AvatarURL, "token=signed-") {
+			t.Fatalf("expected signed avatar_url, got %v", env.Data.AvatarURL)
+		}
+		firstPath = *env.Data.AvatarPath
+	})
+
+	t.Run("upload PNG replaces JPEG and deletes old object", func(t *testing.T) {
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "avatar.png", pngBytes)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if _, exists := store.objects[firstPath]; exists {
+			t.Fatalf("expected old avatar %q to be deleted after replacement", firstPath)
+		}
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		if env.Data.AvatarPath == nil || !strings.HasSuffix(*env.Data.AvatarPath, ".png") {
+			t.Fatalf("expected .png avatar_path, got %v", env.Data.AvatarPath)
+		}
+	})
+
+	t.Run("upload WebP succeeds", func(t *testing.T) {
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "avatar.webp", webpBytes)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		if env.Data.AvatarPath == nil || !strings.HasSuffix(*env.Data.AvatarPath, ".webp") {
+			t.Fatalf("expected .webp avatar_path, got %v", env.Data.AvatarPath)
+		}
+	})
+
+	t.Run("DB failure after upload cleans up newly uploaded object and preserves old avatar", func(t *testing.T) {
+		prevPath := *authRepo.profiles[ownerID].AvatarPath
+		objectsBefore := len(store.objects)
+		authRepo.updateErr = errors.New("db connection lost")
+		defer func() { authRepo.updateErr = nil }()
+
+		req := buildMultipartAvatarRequest(t, "/api/v1/me/avatar", "avatar", "retry.jpg", jpegBytes)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d", rec.Code)
+		}
+		if len(store.objects) != objectsBefore {
+			t.Fatalf("expected no orphan objects left in storage, got %d objects (was %d)", len(store.objects), objectsBefore)
+		}
+		if _, exists := store.objects[prevPath]; !exists {
+			t.Fatalf("previous avatar %q must be preserved when DB update fails", prevPath)
+		}
+	})
+
+	t.Run("GET /me returns null avatar_url gracefully when storage object is missing", func(t *testing.T) {
+		currentPath := *authRepo.profiles[ownerID].AvatarPath
+		savedType := store.objects[currentPath]
+		delete(store.objects, currentPath)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		if env.Data.AvatarURL != nil {
+			t.Fatalf("expected nil avatar_url when object missing, got %v", *env.Data.AvatarURL)
+		}
+		store.objects[currentPath] = savedType
+	})
+
+	t.Run("DELETE /me/avatar clears DB avatar_path and deletes storage object", func(t *testing.T) {
+		currentPath := *authRepo.profiles[ownerID].AvatarPath
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/me/avatar", nil)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data MeResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		if env.Data.AvatarPath != nil || env.Data.AvatarURL != nil {
+			t.Fatalf("expected nil avatar_path and avatar_url, got path=%v url=%v", env.Data.AvatarPath, env.Data.AvatarURL)
+		}
+		if _, exists := store.objects[currentPath]; exists {
+			t.Fatalf("expected storage object %q to be deleted", currentPath)
 		}
 	})
 }

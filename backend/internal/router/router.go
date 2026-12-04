@@ -7,6 +7,7 @@ import (
 	"github.com/dimzkuy/kostly/internal/middleware"
 	"github.com/dimzkuy/kostly/internal/modules/auth"
 	"github.com/dimzkuy/kostly/internal/shared/response"
+	"github.com/dimzkuy/kostly/internal/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -49,13 +50,20 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	protected := api.Group("")
 	protected.Use(authMiddleware)
 
+	var storageClient storage.Client
+	if cfg.StorageConfigured() {
+		storageClient = storage.NewSupabaseClient(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+	}
+
 	authRepo := auth.NewRepository(pool)
-	authService := auth.NewService(authRepo)
+	authService := auth.NewServiceWithStorage(authRepo, storageClient, cfg.SupabaseAvatarBucket, cfg.SupabaseAvatarSignedURLTTL)
 	authHandler := auth.NewHandler(authService)
 
 	api.POST("/auth/provision", middleware.RequireFirebaseToken(verifier), authHandler.Provision)
 	protected.GET("/me", authHandler.GetMe)
 	protected.PATCH("/me", authHandler.UpdateMe)
+	protected.POST("/me/avatar", authHandler.UploadAvatar)
+	protected.DELETE("/me/avatar", authHandler.DeleteAvatar)
 
 	return r
 }

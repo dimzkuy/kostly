@@ -12,6 +12,7 @@ export interface UserProfile {
   initials: string;
   email: string;
   phone: string;
+  avatarUrl?: string | null;
   role: UserRole;
   isVerified: boolean;
 }
@@ -22,6 +23,7 @@ export interface BackendMeProfile {
   full_name: string;
   phone: string | null;
   avatar_path: string | null;
+  avatar_url?: string | null;
   email_verified: boolean;
   is_active: boolean;
   created_at: string;

@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import { ENV } from '@/constants/env';
 import { firebaseAuth } from '@/lib/firebase';
 import type { BackendMeProfile, UserRole } from '@/types/kostly';
@@ -51,6 +53,12 @@ export interface ProvisionProfilePayload {
 export interface UpdateMePayload {
   full_name?: string;
   phone?: string | null;
+}
+
+export interface AvatarUploadInput {
+  uri: string;
+  fileName?: string | null;
+  mimeType?: string | null;
 }
 
 function buildUrl(path: string): string {
@@ -128,10 +136,14 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${idToken}`;
   }
 
-  let serializedBody: string | undefined;
+  let requestBody: BodyInit | undefined;
   if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    serializedBody = typeof body === 'string' ? body : JSON.stringify(body);
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      requestBody = body;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      requestBody = typeof body === 'string' ? body : JSON.stringify(body);
+    }
   }
 
   let res: Response;
@@ -139,7 +151,7 @@ export async function apiRequest<T>(
     res = await fetch(buildUrl(path), {
       method,
       headers,
-      body: serializedBody,
+      body: requestBody,
       signal,
     });
   } catch (err) {
@@ -261,6 +273,42 @@ export function updateMe(
   return apiRequest<BackendMeProfile>('/me', {
     method: 'PATCH',
     body: payload,
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export async function uploadAvatar(
+  input: AvatarUploadInput,
+  signal?: AbortSignal
+): Promise<BackendMeProfile> {
+  const formData = new FormData();
+  const safeName = input.fileName?.trim() || 'avatar.jpg';
+  const safeType = input.mimeType?.trim() || 'image/jpeg';
+
+  if (Platform.OS === 'web') {
+    const fileResponse = await fetch(input.uri);
+    const blob = await fileResponse.blob();
+    formData.append('avatar', blob, safeName);
+  } else {
+    formData.append('avatar', {
+      uri: input.uri,
+      name: safeName,
+      type: safeType,
+    } as unknown as Blob);
+  }
+
+  return apiRequest<BackendMeProfile>('/me/avatar', {
+    method: 'POST',
+    body: formData,
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function deleteAvatar(signal?: AbortSignal): Promise<BackendMeProfile> {
+  return apiRequest<BackendMeProfile>('/me/avatar', {
+    method: 'DELETE',
     signal,
     requiresAuth: true,
   });

@@ -130,3 +130,23 @@ func TestDisallowedMethodReturnsJSON405(t *testing.T) {
 		t.Fatalf("expected JSON content-type, got %q (body=%s)", ct, rec.Body.String())
 	}
 }
+
+func TestAvatarEndpointsRequireAuthentication(t *testing.T) {
+	cfg := &config.Config{
+		AppEnv:             "test",
+		CORSAllowedOrigins: "http://localhost:8081",
+		FirebaseProjectID:  "kostly-test",
+	}
+
+	r := New(cfg, nil, &stubTokenVerifier{})
+
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		req := httptest.NewRequest(method, "/api/v1/me/avatar", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected %s /api/v1/me/avatar without token to return 401, got %d (body=%s)", method, rec.Code, rec.Body.String())
+		}
+	}
+}

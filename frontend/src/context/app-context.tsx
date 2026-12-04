@@ -3,7 +3,14 @@ import { Platform } from 'react-native';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 
 import { INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
-import { ApiError, getMe, updateMe } from '@/lib/api';
+import {
+  ApiError,
+  deleteAvatar as deleteAvatarApi,
+  getMe,
+  updateMe,
+  uploadAvatar as uploadAvatarApi,
+  type AvatarUploadInput,
+} from '@/lib/api';
 import { firebaseAuth } from '@/lib/firebase';
 import {
   clearRecoveryMarker,
@@ -52,6 +59,8 @@ interface AppContextValue {
   logout: () => Promise<void>;
   switchDemoRole: (role: UserRole) => void;
   updateProfile: (params: { fullName: string; email: string; phone: string }) => Promise<void>;
+  uploadAvatar: (input: AvatarUploadInput) => Promise<void>;
+  deleteAvatar: () => Promise<void>;
   toggleWishlist: (propertyId: string) => void;
   createBookingRequest: (params: {
     property: PropertyItem;
@@ -350,6 +359,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       initials: getInitials(profile.full_name),
       email: firebaseUser?.email ?? mockUser.email,
       phone: profile.phone ?? '',
+      avatarUrl: profile.avatar_url ?? null,
       role: profile.role,
       isVerified: profile.email_verified && profile.is_active,
     };
@@ -419,6 +429,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             phone: phone.trim(),
           };
         });
+      },
+      uploadAvatar: async (input) => {
+        if (!firebaseAuth.currentUser) {
+          throw new Error('Silakan masuk terlebih dahulu untuk mengunggah foto profil.');
+        }
+        const updated = await uploadAvatarApi(input);
+        setProfile(updated);
+        setProfileError(null);
+      },
+      deleteAvatar: async () => {
+        if (!firebaseAuth.currentUser) {
+          throw new Error('Silakan masuk terlebih dahulu untuk menghapus foto profil.');
+        }
+        const updated = await deleteAvatarApi();
+        setProfile(updated);
+        setProfileError(null);
       },
       toggleWishlist: (propertyId) => {
         setWishlistIds((prev) =>

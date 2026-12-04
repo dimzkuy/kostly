@@ -9,6 +9,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 
 import { AppIcon } from '@/components/ui/app-icon';
@@ -19,11 +21,15 @@ import { TabHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
+import type { AvatarUploadInput } from '@/lib/api';
 import {
   computeFormattedPhoneCursor,
   formatIndonesianPhone,
   normalizePhoneNumber,
 } from '@/lib/phone-format';
+
+const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
+const ALLOWED_AVATAR_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 export default function ProfilSayaScreen() {
   const router = useRouter();
@@ -34,6 +40,8 @@ export default function ProfilSayaScreen() {
     bookings,
     switchDemoRole,
     updateProfile,
+    uploadAvatar,
+    deleteAvatar,
     logout,
   } = useApp();
 
@@ -45,6 +53,10 @@ export default function ProfilSayaScreen() {
   const [phoneSelection, setPhoneSelection] = useState<{ start: number; end: number } | undefined>(
     undefined
   );
+  const [pendingAvatar, setPendingAvatar] = useState<AvatarUploadInput | null>(null);
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [savingAvatar, setSavingAvatar] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -62,6 +74,107 @@ export default function ProfilSayaScreen() {
     setPhoneSelection(undefined);
     setEditError(null);
     setEditOpen(true);
+  };
+
+  const handlePickAvatar = async () => {
+    if (savingAvatar) return;
+    if (!isAuthenticated) {
+      showToast('Silakan masuk terlebih dahulu untuk mengganti foto profil.');
+      return;
+    }
+
+    setAvatarError(null);
+
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      showToast('Izin akses galeri diperlukan untuk memilih foto profil.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.9,
+    });
+
+    if (result.canceled || !result.assets?.length) {
+      return;
+    }
+
+    const asset = result.assets[0];
+    if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_AVATAR_BYTES) {
+      const msg = 'Ukuran foto maksimal 10 MB.';
+      if (avatarModalOpen) {
+        setAvatarError(msg);
+      } else {
+        showToast(msg);
+      }
+      return;
+    }
+    if (asset.mimeType && !ALLOWED_AVATAR_MIME_TYPES.has(asset.mimeType.toLowerCase())) {
+      const msg = 'Format foto harus JPEG, PNG, atau WebP.';
+      if (avatarModalOpen) {
+        setAvatarError(msg);
+      } else {
+        showToast(msg);
+      }
+      return;
+    }
+
+    setPendingAvatar({
+      uri: asset.uri,
+      fileName: asset.fileName ?? 'avatar.jpg',
+      mimeType: asset.mimeType ?? 'image/jpeg',
+    });
+    setAvatarModalOpen(true);
+  };
+
+  const handleCancelAvatar = () => {
+    if (savingAvatar) return;
+    setPendingAvatar(null);
+    setAvatarError(null);
+    setAvatarModalOpen(false);
+  };
+
+  const handleSaveAvatar = async () => {
+    if (!pendingAvatar || savingAvatar) return;
+    setAvatarError(null);
+    setSavingAvatar(true);
+    try {
+      await uploadAvatar(pendingAvatar);
+      setPendingAvatar(null);
+      setAvatarModalOpen(false);
+      showToast('Foto profil berhasil diperbarui.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal mengunggah foto profil. Silakan coba lagi.';
+      setAvatarError(msg);
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleDeleteAvatar = async () => {
+    if (savingAvatar) return;
+    setAvatarError(null);
+    setSavingAvatar(true);
+    try {
+      await deleteAvatar();
+      setPendingAvatar(null);
+      setAvatarModalOpen(false);
+      showToast('Foto profil berhasil dihapus.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal menghapus foto profil. Silakan coba lagi.';
+      setAvatarError(msg);
+    } finally {
+      setSavingAvatar(false);
+    }
   };
 
   const handlePhoneChange = (nextText: string) => {
@@ -130,12 +243,30 @@ export default function ProfilSayaScreen() {
           {/* Profile Header Card */}
           <View style={styles.profileCard}>
             <View style={styles.avatarWrap}>
-              <View style={styles.avatarLarge}>
-                <Text style={styles.avatarLargeText}>{user.initials}</Text>
-              </View>
+              <Pressable
+                accessibilityLabel={user.avatarUrl ? 'Lihat atau hapus foto profil' : 'Foto profil'}
+                disabled={!user.avatarUrl}
+                onPress={() => {
+                  if (user.avatarUrl) {
+                    setPendingAvatar(null);
+                    setAvatarError(null);
+                    setAvatarModalOpen(true);
+                  }
+                }}
+                style={styles.avatarLarge}>
+                {user.avatarUrl ? (
+                  <Image
+                    source={{ uri: user.avatarUrl }}
+                    style={styles.avatarLargeImage}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <Text style={styles.avatarLargeText}>{user.initials}</Text>
+                )}
+              </Pressable>
               <Pressable
                 accessibilityLabel="Ganti Foto Profil"
-                onPress={() => showToast('Fitur unggah foto profil akan terhubung ke Supabase Storage.')}
+                onPress={() => void handlePickAvatar()}
                 style={({ pressed }) => [styles.cameraBadge, pressed && styles.pressed]}>
                 <AppIcon name="camera" size={14} color="#FFFFFF" />
               </Pressable>
@@ -468,6 +599,104 @@ export default function ProfilSayaScreen() {
         </Pressable>
       </Modal>
 
+      {/* Dedicated Avatar Preview & Delete Modal */}
+      <Modal
+        transparent
+        visible={avatarModalOpen}
+        animationType="fade"
+        onRequestClose={handleCancelAvatar}>
+        <Pressable style={styles.modalBackdrop} onPress={handleCancelAvatar}>
+          <Pressable style={styles.editModalCard} onPress={() => {}}>
+            <View style={styles.editModalHeader}>
+              <Text style={styles.editModalTitle}>Foto Profil</Text>
+              <Pressable
+                accessibilityLabel="Tutup"
+                disabled={savingAvatar}
+                onPress={handleCancelAvatar}
+                style={styles.modalCloseBtn}>
+                <AppIcon name="close" size={20} color={Palette.neutral[500]} />
+              </Pressable>
+            </View>
+
+            {avatarError && (
+              <View style={styles.editErrorBox}>
+                <AppIcon name="error-outline" size={17} color={Palette.semantic.danger600} />
+                <Text style={styles.editErrorText}>{avatarError}</Text>
+              </View>
+            )}
+
+            <View style={styles.avatarModalPreviewWrap}>
+              <View style={styles.avatarModalCircle}>
+                {pendingAvatar?.uri ? (
+                  <Image
+                    source={{ uri: pendingAvatar.uri }}
+                    style={styles.avatarModalImage}
+                    contentFit="cover"
+                  />
+                ) : user.avatarUrl ? (
+                  <Image
+                    source={{ uri: user.avatarUrl }}
+                    style={styles.avatarModalImage}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <Text style={styles.avatarLargeText}>{user.initials}</Text>
+                )}
+              </View>
+
+              <View style={styles.avatarPickerButtons}>
+                <Pressable
+                  disabled={savingAvatar}
+                  onPress={() => void handlePickAvatar()}
+                  style={({ pressed }) => [
+                    styles.avatarActionBtn,
+                    savingAvatar && { opacity: 0.5 },
+                    pressed && styles.pressed,
+                  ]}>
+                  <AppIcon name="camera" size={15} color={Palette.primary[700]} />
+                  <Text style={styles.avatarActionText}>Pilih Foto Lain</Text>
+                </Pressable>
+
+                {user.avatarUrl && !pendingAvatar && (
+                  <Pressable
+                    disabled={savingAvatar}
+                    onPress={() => void handleDeleteAvatar()}
+                    style={({ pressed }) => [
+                      styles.avatarDeleteBtn,
+                      savingAvatar && { opacity: 0.5 },
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.avatarDeleteText}>Hapus Foto</Text>
+                  </Pressable>
+                )}
+              </View>
+              <Text style={styles.avatarHint}>JPEG, PNG, atau WebP • Maks. 10 MB</Text>
+            </View>
+
+            <View style={styles.editActions}>
+              <Pressable
+                disabled={savingAvatar}
+                onPress={handleCancelAvatar}
+                style={({ pressed }) => [styles.editCancelBtn, pressed && styles.pressed]}>
+                <Text style={styles.editCancelText}>Batal</Text>
+              </Pressable>
+              {pendingAvatar && (
+                <Pressable
+                  disabled={savingAvatar}
+                  onPress={() => void handleSaveAvatar()}
+                  style={({ pressed }) => [styles.editSaveBtn, pressed && styles.pressed]}>
+                  {savingAvatar ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.editSaveText}>Simpan</Text>
+                  )}
+                </Pressable>
+              )}
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       <ToastBanner visible={!!toastMsg} message={toastMsg ?? ''} type="info" />
     </View>
   );
@@ -548,6 +777,12 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.primary[100],
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarLargeImage: {
+    width: 80,
+    height: 80,
+    borderRadius: 9999,
   },
   avatarLargeText: {
     fontSize: 26,
@@ -862,5 +1097,66 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_600SemiBold',
     fontWeight: '600',
     color: '#FFFFFF',
+  },
+  avatarModalPreviewWrap: {
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  avatarModalCircle: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    backgroundColor: Palette.primary[100],
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarModalImage: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+  },
+  avatarPickerButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  avatarActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: Palette.primary[50],
+    borderWidth: 1,
+    borderColor: Palette.primary[200],
+  },
+  avatarActionText: {
+    fontSize: 13,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[700],
+  },
+  avatarDeleteBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: Palette.semantic.danger50,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  avatarDeleteText: {
+    fontSize: 13,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.semantic.danger600,
+  },
+  avatarHint: {
+    fontSize: 11,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[500],
   },
 });

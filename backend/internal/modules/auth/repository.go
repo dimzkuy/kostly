@@ -35,6 +35,7 @@ type Repository interface {
 	GetByFirebaseUID(ctx context.Context, firebaseUID string) (*Profile, error)
 	Provision(ctx context.Context, id uuid.UUID, firebaseUID, role, fullName string) (*Profile, bool, error)
 	UpdateProfile(ctx context.Context, userID uuid.UUID, updateFullName bool, fullName string, updatePhone bool, phone *string) (*Profile, error)
+	UpdateAvatarPath(ctx context.Context, userID uuid.UUID, avatarPath *string) (*Profile, error)
 }
 
 type postgresRepository struct {
@@ -195,6 +196,43 @@ func (r *postgresRepository) UpdateProfile(
 
 	var p Profile
 	err := r.pool.QueryRow(queryCtx, query, userID, updateFullName, fullName, updatePhone, phone).Scan(
+		&p.ID,
+		&p.FirebaseUID,
+		&p.Role,
+		&p.FullName,
+		&p.Phone,
+		&p.AvatarPath,
+		&p.IsActive,
+		&p.CreatedAt,
+		&p.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrProfileNotFound
+		}
+		return nil, err
+	}
+
+	return &p, nil
+}
+
+func (r *postgresRepository) UpdateAvatarPath(ctx context.Context, userID uuid.UUID, avatarPath *string) (*Profile, error) {
+	if r.pool == nil {
+		return nil, errors.New("database pool is not initialized")
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
+	defer cancel()
+
+	const query = `
+		UPDATE public.profiles
+		SET avatar_path = $2, updated_at = now()
+		WHERE id = $1 AND is_active = true
+		RETURNING id, firebase_uid, role, full_name, phone, avatar_path, is_active, created_at, updated_at
+	`
+
+	var p Profile
+	err := r.pool.QueryRow(queryCtx, query, userID, avatarPath).Scan(
 		&p.ID,
 		&p.FirebaseUID,
 		&p.Role,
