@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -20,7 +21,8 @@ import { StackHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { CITY_OPTIONS, SHARED_FACILITY_OPTIONS } from '@/data/mock-data';
+import { CITY_OPTIONS } from '@/data/mock-data';
+import { useFacilities } from '@/hooks/use-facilities';
 import type { KostGenderType } from '@/types/kostly';
 
 interface UploadedPhoto {
@@ -34,6 +36,12 @@ export default function EditPropertyScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { properties, updateOwnerProperty } = useApp();
+  const {
+    facilities: availableFacilities,
+    isLoading: facilitiesLoading,
+    error: facilitiesError,
+    reload: reloadFacilities,
+  } = useFacilities();
 
   const property = properties.find((p) => p.id === id);
 
@@ -301,29 +309,44 @@ export default function EditPropertyScreen() {
                 </View>
               </View>
 
-              <View style={styles.facilityGrid}>
-                {SHARED_FACILITY_OPTIONS.map((fac) => {
-                  const checked = selectedFacilities.includes(fac.label);
-                  return (
-                    <Pressable
-                      key={fac.id}
-                      onPress={() => toggleFacility(fac.label)}
-                      style={[styles.facilityOption, checked && styles.facilityOptionActive]}>
-                      <View style={[styles.checkSquare, checked && styles.checkSquareActive]}>
-                        {checked && <AppIcon name="check" size={13} color="#FFFFFF" />}
-                      </View>
-                      <View style={styles.facilityTextWrap}>
-                        <Text style={styles.facilityLabel} numberOfLines={1}>
-                          {fac.label}
-                        </Text>
-                        <Text style={styles.facilitySub} numberOfLines={1}>
-                          {fac.subtitle}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              {facilitiesLoading ? (
+                <View style={styles.facilityStateBox}>
+                  <ActivityIndicator size="small" color={Palette.primary[600]} />
+                  <Text style={styles.facilitySub}>Memuat daftar fasilitas...</Text>
+                </View>
+              ) : facilitiesError ? (
+                <View style={styles.facilityStateBox}>
+                  <Text style={styles.facilityErrorText}>{facilitiesError}</Text>
+                  <Pressable onPress={reloadFacilities} style={styles.facilityRetryBtn}>
+                    <Text style={styles.facilityRetryText}>Coba Lagi</Text>
+                  </Pressable>
+                </View>
+              ) : availableFacilities.length === 0 ? (
+                <View style={styles.facilityStateBox}>
+                  <Text style={styles.facilitySub}>Belum ada fasilitas tersedia.</Text>
+                </View>
+              ) : (
+                <View style={styles.facilityGrid}>
+                  {availableFacilities.map((fac) => {
+                    const checked = selectedFacilities.includes(fac.name);
+                    return (
+                      <Pressable
+                        key={fac.id}
+                        onPress={() => toggleFacility(fac.name)}
+                        style={[styles.facilityOption, checked && styles.facilityOptionActive]}>
+                        <View style={[styles.checkSquare, checked && styles.checkSquareActive]}>
+                          {checked && <AppIcon name="check" size={13} color="#FFFFFF" />}
+                        </View>
+                        <View style={styles.facilityTextWrap}>
+                          <Text style={styles.facilityLabel} numberOfLines={1}>
+                            {fac.name}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
             </View>
 
             {/* Card 4 – Foto */}
@@ -655,6 +678,32 @@ const styles = StyleSheet.create({
     color: Palette.neutral[800],
   },
   facilitySub: { fontSize: 11, fontFamily: 'Inter_400Regular', color: Palette.neutral[500] },
+  facilityStateBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 16,
+  },
+  facilityErrorText: {
+    fontSize: 12,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.semantic.danger600,
+    textAlign: 'center',
+  },
+  facilityRetryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: Palette.primary[50],
+    borderWidth: 1,
+    borderColor: Palette.primary[200],
+  },
+  facilityRetryText: {
+    fontSize: 12,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[700],
+  },
 
   // Photos
   photoCardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },

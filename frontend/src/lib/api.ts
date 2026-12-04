@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 
 import { ENV } from '@/constants/env';
 import { firebaseAuth } from '@/lib/firebase';
-import type { BackendMeProfile, UserRole } from '@/types/kostly';
+import type { BackendMeProfile, FacilityItem, UserRole } from '@/types/kostly';
 
 export type ApiErrorKind = 'unauthorized' | 'http' | 'network' | 'parse';
 
@@ -309,6 +309,14 @@ export async function uploadAvatar(
 export function deleteAvatar(signal?: AbortSignal): Promise<BackendMeProfile> {
   return apiRequest<BackendMeProfile>('/me/avatar', {
     method: 'DELETE',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function getFacilities(signal?: AbortSignal): Promise<FacilityItem[]> {
+  return apiRequest<FacilityItem[]>('/facilities', {
+    method: 'GET',
     signal,
     requiresAuth: true,
   });

@@ -19,15 +19,6 @@ export const CITY_OPTIONS = [
   { label: 'Bandung, Jawa Barat', value: 'bandung', city: 'Bandung', province: 'Jawa Barat' },
 ] as const;
 
-export const SHARED_FACILITY_OPTIONS = [
-  { id: 'wifi', label: 'WiFi Super Cepat', subtitle: 'Hingga 100 Mbps', icon: 'wifi' },
-  { id: 'kitchen', label: 'Dapur Bersama', subtitle: 'Kulkas & kompor', icon: 'kitchen' },
-  { id: 'parking', label: 'Area Parkir', subtitle: 'Motor & mobil', icon: 'local-parking' },
-  { id: 'cctv', label: 'CCTV 24 Jam', subtitle: 'Keamanan terpantau', icon: 'videocam' },
-  { id: 'guard', label: 'Penjaga Kost', subtitle: 'Standby di lokasi', icon: 'verified-user' },
-  { id: 'lounge', label: 'Ruang Santai', subtitle: 'Rooftop & lounge', icon: 'weekend' },
-] as const;
-
 export const MOCK_PROPERTIES: PropertyItem[] = [
   {
     id: 'prop-senopati-01',

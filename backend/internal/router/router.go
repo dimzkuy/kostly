@@ -6,6 +6,7 @@ import (
 	"github.com/dimzkuy/kostly/internal/config"
 	"github.com/dimzkuy/kostly/internal/middleware"
 	"github.com/dimzkuy/kostly/internal/modules/auth"
+	"github.com/dimzkuy/kostly/internal/modules/facilities"
 	"github.com/dimzkuy/kostly/internal/shared/response"
 	"github.com/dimzkuy/kostly/internal/storage"
 	"github.com/gin-gonic/gin"
@@ -64,6 +65,11 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	protected.PATCH("/me", authHandler.UpdateMe)
 	protected.POST("/me/avatar", authHandler.UploadAvatar)
 	protected.DELETE("/me/avatar", authHandler.DeleteAvatar)
+
+	facilitiesRepo := facilities.NewRepository(pool)
+	facilitiesService := facilities.NewService(facilitiesRepo)
+	facilitiesHandler := facilities.NewHandler(facilitiesService)
+	protected.GET("/facilities", facilitiesHandler.List)
 
 	return r
 }

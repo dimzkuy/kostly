@@ -150,3 +150,21 @@ func TestAvatarEndpointsRequireAuthentication(t *testing.T) {
 		}
 	}
 }
+
+func TestFacilitiesEndpointRequiresAuthentication(t *testing.T) {
+	cfg := &config.Config{
+		AppEnv:             "test",
+		CORSAllowedOrigins: "http://localhost:8081",
+		FirebaseProjectID:  "kostly-test",
+	}
+
+	r := New(cfg, nil, &stubTokenVerifier{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/facilities", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected GET /api/v1/facilities without token to return 401, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+}

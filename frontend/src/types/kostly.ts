@@ -30,6 +30,12 @@ export interface BackendMeProfile {
   updated_at: string;
 }
 
+export interface FacilityItem {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
 export interface RoomItem {
   id: string;
   propertyId: string;
