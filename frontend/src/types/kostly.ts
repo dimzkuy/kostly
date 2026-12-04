@@ -36,6 +36,50 @@ export interface FacilityItem {
   created_at: string;
 }
 
+export interface BackendImageDTO {
+  id: string;
+  storage_path: string;
+  url?: string | null;
+  sort_order: number;
+}
+
+export interface BackendRoomResponse {
+  id: string;
+  property_id: string;
+  name: string;
+  description: string | null;
+  monthly_price: number;
+  capacity: number;
+  status: RoomStatus;
+  images: BackendImageDTO[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendPropertyResponse {
+  id: string;
+  owner_id: string;
+  name: string;
+  description: string | null;
+  address: string;
+  city: string;
+  province: string;
+  status: PropertyStatus;
+  has_booking_history: boolean;
+  facilities: string[];
+  images: BackendImageDTO[];
+  rooms: BackendRoomResponse[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendPropertyListResponse {
+  items: BackendPropertyResponse[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface RoomItem {
   id: string;
   propertyId: string;

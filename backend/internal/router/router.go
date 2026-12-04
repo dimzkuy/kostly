@@ -7,6 +7,7 @@ import (
 	"github.com/dimzkuy/kostly/internal/middleware"
 	"github.com/dimzkuy/kostly/internal/modules/auth"
 	"github.com/dimzkuy/kostly/internal/modules/facilities"
+	"github.com/dimzkuy/kostly/internal/modules/properties"
 	"github.com/dimzkuy/kostly/internal/shared/response"
 	"github.com/dimzkuy/kostly/internal/storage"
 	"github.com/gin-gonic/gin"
@@ -70,6 +71,19 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	facilitiesService := facilities.NewService(facilitiesRepo)
 	facilitiesHandler := facilities.NewHandler(facilitiesService)
 	protected.GET("/facilities", facilitiesHandler.List)
+
+	propertiesRepo := properties.NewRepository(pool)
+	propertiesService := properties.NewService(propertiesRepo, storageClient, cfg.SupabaseKostPhotosBucket, cfg.SupabaseAvatarSignedURLTTL)
+	propertiesHandler := properties.NewHandler(propertiesService)
+	protected.GET("/properties", propertiesHandler.ListPublished)
+	protected.GET("/properties/:id", propertiesHandler.GetByID)
+
+	ownerRoutes := protected.Group("/owner")
+	ownerRoutes.Use(middleware.RequireRole(middleware.RoleOwner))
+	ownerRoutes.GET("/properties", propertiesHandler.ListOwner)
+	ownerRoutes.GET("/properties/:id", propertiesHandler.GetOwner)
+	ownerRoutes.POST("/properties", propertiesHandler.Create)
+	ownerRoutes.PATCH("/properties/:id", propertiesHandler.UpdateOwner)
 
 	return r
 }

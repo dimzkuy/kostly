@@ -211,6 +211,27 @@ func RequireVerifiedUser(verifier TokenVerifier, profiles ProfileRepository) gin
 	}
 }
 
+// RequireRole ensures the authenticated user's authoritative profile role matches
+// at least one of the allowed roles. Must be used after RequireVerifiedUser.
+func RequireRole(allowedRoles ...Role) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		authUser, ok := GetAuthUser(c)
+		if !ok {
+			response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Authentication required.")
+			c.Abort()
+			return
+		}
+		for _, allowed := range allowedRoles {
+			if authUser.Role == allowed {
+				c.Next()
+				return
+			}
+		}
+		response.Error(c, http.StatusForbidden, "FORBIDDEN", "You do not have permission to access this resource.")
+		c.Abort()
+	}
+}
+
 func extractBearerToken(header string) (string, bool) {
 	if header == "" {
 		return "", false

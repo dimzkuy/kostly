@@ -2,11 +2,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { Platform } from 'react-native';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 
-import { INITIAL_BOOKINGS, MOCK_PROPERTIES } from '@/data/mock-data';
+import { INITIAL_BOOKINGS } from '@/data/mock-data';
 import {
   ApiError,
   deleteAvatar as deleteAvatarApi,
   getMe,
+  getOwnerProperties,
+  getProperties,
+  mapBackendPropertyToItem,
   updateMe,
   uploadAvatar as uploadAvatarApi,
   type AvatarUploadInput,
@@ -53,6 +56,12 @@ interface AppContextValue {
   activatePasswordRecovery: () => Promise<void>;
   clearPasswordRecovery: () => Promise<void>;
   properties: PropertyItem[];
+  isPropertiesLoading: boolean;
+  propertiesError: string | null;
+  propertiesTotal: number;
+  hasMoreProperties: boolean;
+  refreshProperties: () => Promise<void>;
+  loadMoreProperties: () => Promise<void>;
   wishlistIds: string[];
   bookings: BookingItem[];
   unreadNotifications: number;
@@ -106,7 +115,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isProfileLoading, setIsProfileLoading] = useState<boolean>(false);
   const [emailVerificationRequired, setEmailVerificationRequired] = useState<boolean>(false);
   const [profileError, setProfileError] = useState<string | null>(null);
-  const [properties, setProperties] = useState<PropertyItem[]>(MOCK_PROPERTIES);
+  const [properties, setProperties] = useState<PropertyItem[]>([]);
+  const [isPropertiesLoading, setIsPropertiesLoading] = useState<boolean>(false);
+  const [propertiesError, setPropertiesError] = useState<string | null>(null);
+  const [propertiesTotal, setPropertiesTotal] = useState<number>(0);
   const [wishlistIds, setWishlistIds] = useState<string[]>(['prop-senopati-01', 'prop-kebayoran-02']);
   const [bookings, setBookings] = useState<BookingItem[]>(INITIAL_BOOKINGS);
   const [unreadNotifications, setUnreadNotifications] = useState(2);
@@ -118,6 +130,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     promise: Promise<ProfileSyncStatus>;
   } | null>(null);
   const isProvisioningPendingRef = useRef(false);
+  const propertiesRequestIdRef = useRef(0);
 
   useEffect(() => {
     isProvisioningPendingRef.current = isProvisioningPending;
@@ -349,6 +362,79 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const isAuthenticated = Boolean(firebaseUser);
 
+  const fetchPropertiesPage = useCallback(
+    async (offset: number, append: boolean) => {
+      if (!firebaseUser || !profile || emailVerificationRequired) {
+        return;
+      }
+
+      const requestId = ++propertiesRequestIdRef.current;
+      setIsPropertiesLoading(true);
+      if (!append) {
+        setPropertiesError(null);
+      }
+
+      try {
+        const pageSize = 20;
+        const res =
+          profile.role === 'OWNER'
+            ? await getOwnerProperties({ limit: pageSize, offset })
+            : await getProperties({ limit: pageSize, offset });
+
+        if (requestId !== propertiesRequestIdRef.current) return;
+
+        const mapped = res.items.map((item) => mapBackendPropertyToItem(item));
+        setProperties((prev) => (append ? [...prev, ...mapped] : mapped));
+        setPropertiesTotal(res.total);
+        setPropertiesError(null);
+      } catch (err) {
+        if (requestId !== propertiesRequestIdRef.current) return;
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : 'Gagal memuat daftar properti. Periksa koneksi Anda dan coba lagi.';
+        setPropertiesError(msg);
+      } finally {
+        if (requestId === propertiesRequestIdRef.current) {
+          setIsPropertiesLoading(false);
+        }
+      }
+    },
+    [firebaseUser, profile, emailVerificationRequired]
+  );
+
+  useEffect(() => {
+    if (!firebaseUser || !profile || emailVerificationRequired) {
+      propertiesRequestIdRef.current += 1;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchPropertiesPage(0, false);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [firebaseUser, profile, emailVerificationRequired, fetchPropertiesPage]);
+
+  const effectiveProperties = useMemo(
+    () => (firebaseUser && profile && !emailVerificationRequired ? properties : []),
+    [firebaseUser, profile, emailVerificationRequired, properties]
+  );
+
+  const effectivePropertiesTotal =
+    firebaseUser && profile && !emailVerificationRequired ? propertiesTotal : 0;
+
+  const refreshProperties = useCallback(async () => {
+    await fetchPropertiesPage(0, false);
+  }, [fetchPropertiesPage]);
+
+  const loadMoreProperties = useCallback(async () => {
+    if (isPropertiesLoading || properties.length >= propertiesTotal) return;
+    await fetchPropertiesPage(properties.length, true);
+  }, [fetchPropertiesPage, isPropertiesLoading, properties.length, propertiesTotal]);
+
+  const hasMoreProperties = properties.length < propertiesTotal;
+
   const user = useMemo<UserProfile>(() => {
     if (!profile) {
       return mockUser;
@@ -381,7 +467,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshProfile,
       activatePasswordRecovery,
       clearPasswordRecovery,
-      properties,
+      properties: effectiveProperties,
+      isPropertiesLoading,
+      propertiesError,
+      propertiesTotal: effectivePropertiesTotal,
+      hasMoreProperties,
+      refreshProperties,
+      loadMoreProperties,
       wishlistIds,
       bookings,
       unreadNotifications,
@@ -396,6 +488,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } finally {
           setFirebaseUser(null);
           setProfile(null);
+          setProperties([]);
+          setPropertiesTotal(0);
+          setPropertiesError(null);
+          setIsPropertiesLoading(false);
           setEmailVerificationRequired(false);
           setProfileError(null);
           setIsProfileLoading(false);
@@ -510,7 +606,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshProfile,
       activatePasswordRecovery,
       clearPasswordRecovery,
-      properties,
+      effectiveProperties,
+      isPropertiesLoading,
+      propertiesError,
+      effectivePropertiesTotal,
+      hasMoreProperties,
+      refreshProperties,
+      loadMoreProperties,
       wishlistIds,
       bookings,
       unreadNotifications,

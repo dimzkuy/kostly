@@ -168,3 +168,73 @@ func TestFacilitiesEndpointRequiresAuthentication(t *testing.T) {
 		t.Fatalf("expected GET /api/v1/facilities without token to return 401, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOwnerPropertiesEndpointRequiresAuthentication(t *testing.T) {
+	cfg := &config.Config{
+		AppEnv:             "test",
+		CORSAllowedOrigins: "http://localhost:8081",
+		FirebaseProjectID:  "kostly-test",
+	}
+
+	r := New(cfg, nil, &stubTokenVerifier{})
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/owner/properties?limit=20&offset=0"},
+		{http.MethodGet, "/api/v1/owner/properties/11111111-1111-1111-1111-111111111111"},
+		{http.MethodPost, "/api/v1/owner/properties"},
+		{http.MethodPatch, "/api/v1/owner/properties/11111111-1111-1111-1111-111111111111"},
+		{http.MethodGet, "/api/v1/properties?limit=20&offset=0"},
+		{http.MethodGet, "/api/v1/properties/11111111-1111-1111-1111-111111111111"},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code == http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s returned 405 METHOD_NOT_ALLOWED (body=%s)", tc.method, tc.path, rec.Body.String())
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected %s %s without token to return 401, got %d (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPropertiesRoutesRegisteredWithExpectedMethods(t *testing.T) {
+	cfg := &config.Config{
+		AppEnv:             "test",
+		CORSAllowedOrigins: "http://localhost:8081",
+		FirebaseProjectID:  "kostly-test",
+	}
+
+	r := New(cfg, nil, &stubTokenVerifier{})
+	registered := make(map[string]bool)
+	for _, rt := range r.Routes() {
+		registered[rt.Method+" "+rt.Path] = true
+	}
+
+	expected := []string{
+		"GET /api/v1/owner/properties",
+		"GET /api/v1/owner/properties/:id",
+		"POST /api/v1/owner/properties",
+		"PATCH /api/v1/owner/properties/:id",
+		"GET /api/v1/properties",
+		"GET /api/v1/properties/:id",
+	}
+	for _, key := range expected {
+		if !registered[key] {
+			t.Fatalf("expected route %q to be registered in router", key)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected DELETE /api/v1/owner/properties to return 405, got %d", rec.Code)
+	}
+}

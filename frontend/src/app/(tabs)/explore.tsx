@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -14,6 +15,7 @@ import { AppIcon } from '@/components/ui/app-icon';
 import { PropertyCard } from '@/components/ui/property-card';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { TabHeader } from '@/components/ui/screen-header';
+import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { useResponsive } from '@/hooks/use-responsive';
@@ -42,24 +44,39 @@ type SortOption = (typeof SORT_OPTIONS)[number];
 export default function JelajahScreen() {
   const router = useRouter();
   const { isMobile, columns } = useResponsive();
-  const { user, properties, wishlistIds, toggleWishlist } = useApp();
+  const {
+    user,
+    properties,
+    isPropertiesLoading,
+    propertiesError,
+    hasMoreProperties,
+    refreshProperties,
+    loadMoreProperties,
+    wishlistIds,
+    toggleWishlist,
+  } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedChips, setSelectedChips] = useState<string[]>([
-    'Jakarta Selatan',
-    'AC & KM Dalam',
-  ]);
+  const [chipSelection, setChipSelection] = useState<string[] | null>(null);
+  const selectedChips = useMemo(
+    () =>
+      chipSelection ??
+      (user.role === 'OWNER' ? ['Semua'] : ['Jakarta Selatan', 'AC & KM Dalam']),
+    [chipSelection, user.role]
+  );
   const [sortBy, setSortBy] = useState<SortOption>('Rekomendasi Terbaik');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
 
   const toggleChip = (chip: string) => {
     if (chip === 'Semua') {
-      setSelectedChips(['Semua']);
+      setChipSelection(['Semua']);
       return;
     }
-    setSelectedChips((prev) => {
-      const withoutAll = prev.filter((c) => c !== 'Semua');
+    setChipSelection((prev) => {
+      const current =
+        prev ?? (user.role === 'OWNER' ? ['Semua'] : ['Jakarta Selatan', 'AC & KM Dalam']);
+      const withoutAll = current.filter((c) => c !== 'Semua');
       const next = withoutAll.includes(chip)
         ? withoutAll.filter((c) => c !== chip)
         : [...withoutAll, chip];
@@ -71,9 +88,12 @@ export default function JelajahScreen() {
 
   const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const published = properties.filter((p) => p.status === 'PUBLISHED');
+    const visibleProperties =
+      user.role === 'OWNER'
+        ? properties
+        : properties.filter((p) => p.status === 'PUBLISHED');
 
-    const filtered = published.filter((prop) => {
+    const filtered = visibleProperties.filter((prop) => {
       const matchesSearch =
         !q ||
         prop.name.toLowerCase().includes(q) ||
@@ -114,7 +134,7 @@ export default function JelajahScreen() {
       copy.sort((a, b) => b.rating - a.rating);
     }
     return copy;
-  }, [properties, searchQuery, selectedChips, sortBy]);
+  }, [properties, user.role, searchQuery, selectedChips, sortBy]);
 
   return (
     <View style={styles.screen}>
@@ -215,45 +235,95 @@ export default function JelajahScreen() {
           </View>
 
           {/* Cards Grid / List */}
-          {filteredAndSorted.length === 0 ? (
+          {isPropertiesLoading && properties.length === 0 ? (
             <View style={styles.emptyCard}>
-              <AppIcon name="search-off" size={34} color={Palette.neutral[400]} />
-              <Text style={styles.emptyTitle}>Belum ada kost sesuai filter</Text>
+              <ActivityIndicator size="large" color={Palette.primary[600]} />
+              <Text style={styles.emptyTitle}>Memuat daftar properti...</Text>
               <Text style={styles.emptyDesc}>
-                Coba hapus sebagian filter atau gunakan kata kunci lokasi lain.
+                Mohon tunggu sebentar, data sedang diambil dari server.
               </Text>
-              <Pressable
-                onPress={() => {
-                  setSearchQuery('');
-                  setSelectedChips(['Semua']);
-                }}
-                style={styles.resetBtn}>
-                <Text style={styles.resetBtnText}>Tampilkan Semua Kost</Text>
+            </View>
+          ) : propertiesError && properties.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <AppIcon name="close-circle" size={34} color={Palette.semantic.danger600} />
+              <Text style={styles.emptyTitle}>Gagal memuat properti</Text>
+              <Text style={styles.emptyDesc}>{propertiesError}</Text>
+              <Pressable onPress={() => void refreshProperties()} style={styles.resetBtn}>
+                <Text style={styles.resetBtnText}>Coba Lagi</Text>
               </Pressable>
             </View>
+          ) : filteredAndSorted.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <AppIcon name="search-off" size={34} color={Palette.neutral[400]} />
+              <Text style={styles.emptyTitle}>
+                {properties.length === 0
+                  ? user.role === 'OWNER'
+                    ? 'Anda belum memiliki properti'
+                    : 'Belum ada kost tersedia'
+                  : 'Belum ada kost sesuai filter'}
+              </Text>
+              <Text style={styles.emptyDesc}>
+                {properties.length === 0
+                  ? user.role === 'OWNER'
+                    ? 'Tambahkan properti kost pertama Anda untuk mulai menerima penyewa.'
+                    : 'Belum ada properti berstatus aktif yang dapat ditampilkan saat ini.'
+                  : 'Coba hapus sebagian filter atau gunakan kata kunci lokasi lain.'}
+              </Text>
+              {properties.length > 0 && (
+                <Pressable
+                  onPress={() => {
+                    setSearchQuery('');
+                    setChipSelection(['Semua']);
+                  }}
+                  style={styles.resetBtn}>
+                  <Text style={styles.resetBtnText}>Tampilkan Semua Kost</Text>
+                </Pressable>
+              )}
+            </View>
           ) : (
-            <View style={[styles.grid, columns > 1 && styles.gridWide]}>
-              {filteredAndSorted.map((prop) => (
-                <View
-                  key={prop.id}
-                  style={
-                    columns === 3
-                      ? styles.col3
-                      : columns === 2
-                        ? styles.col2
-                        : styles.col1
-                  }>
-                  <PropertyCard
-                    property={prop}
-                    isWishlisted={wishlistIds.includes(prop.id)}
-                    showWishlist={user.role !== 'OWNER'}
-                    onToggleWishlist={toggleWishlist}
-                    onPressDetail={(id) =>
-                      router.push({ pathname: '/properties/[id]', params: { id } })
-                    }
-                  />
+            <View>
+              <View style={[styles.grid, columns > 1 && styles.gridWide]}>
+                {filteredAndSorted.map((prop) => (
+                  <View
+                    key={prop.id}
+                    style={
+                      columns === 3
+                        ? styles.col3
+                        : columns === 2
+                          ? styles.col2
+                          : styles.col1
+                    }>
+                    <PropertyCard
+                      property={prop}
+                      isWishlisted={wishlistIds.includes(prop.id)}
+                      showWishlist={user.role !== 'OWNER'}
+                      onToggleWishlist={toggleWishlist}
+                      onPressDetail={(id) =>
+                        router.push({ pathname: '/properties/[id]', params: { id } })
+                      }
+                      onPressEdit={
+                        user.role === 'OWNER' && prop.ownerId === user.id
+                          ? (id) => router.push(ROUTES.ownerPropertyEdit(id))
+                          : undefined
+                      }
+                    />
+                  </View>
+                ))}
+              </View>
+              {hasMoreProperties && (
+                <View style={styles.loadMoreWrap}>
+                  <Pressable
+                    disabled={isPropertiesLoading}
+                    onPress={() => void loadMoreProperties()}
+                    style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}>
+                    {isPropertiesLoading ? (
+                      <ActivityIndicator size="small" color={Palette.primary[600]} />
+                    ) : (
+                      <Text style={styles.loadMoreText}>Muat Lebih Banyak</Text>
+                    )}
+                  </Pressable>
                 </View>
-              ))}
+              )}
             </View>
           )}
         </ResponsiveContainer>
@@ -266,7 +336,7 @@ export default function JelajahScreen() {
         animationType="fade"
         onRequestClose={() => setSortMenuOpen(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setSortMenuOpen(false)}>
-          <Pressable style={styles.sheetCard} onPress={() => {}}>
+          <Pressable style={styles.sheetCard} onPress={() => { }}>
             <Text style={styles.sheetTitle}>Urutkan Hasil</Text>
             {SORT_OPTIONS.map((option) => {
               const selected = sortBy === option;
@@ -302,10 +372,10 @@ export default function JelajahScreen() {
         animationType="fade"
         onRequestClose={() => setFilterModalOpen(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setFilterModalOpen(false)}>
-          <Pressable style={styles.sheetCard} onPress={() => {}}>
+          <Pressable style={styles.sheetCard} onPress={() => { }}>
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>Filter Pencarian</Text>
-              <Pressable onPress={() => setSelectedChips(['Semua'])}>
+              <Pressable onPress={() => setChipSelection(['Semua'])}>
                 <Text style={styles.clearLink}>Reset</Text>
               </Pressable>
             </View>
@@ -611,5 +681,23 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.8,
+  },
+  loadMoreWrap: {
+    marginTop: 18,
+    alignItems: 'center',
+  },
+  loadMoreBtn: {
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: Palette.neutral[0],
+    borderWidth: 1,
+    borderColor: Palette.neutral[200],
+  },
+  loadMoreText: {
+    fontSize: 13,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[600],
   },
 });

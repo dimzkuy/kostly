@@ -13,6 +13,7 @@ interface PropertyCardProps {
   isWishlisted: boolean;
   onToggleWishlist: (id: string) => void;
   onPressDetail: (id: string) => void;
+  onPressEdit?: (id: string) => void;
   priceLabel?: string;
   showWishlist?: boolean;
 }
@@ -22,6 +23,7 @@ export function PropertyCard({
   isWishlisted,
   onToggleWishlist,
   onPressDetail,
+  onPressEdit,
   priceLabel = 'Mulai dari',
   showWishlist = true,
 }: PropertyCardProps) {
@@ -109,12 +111,27 @@ export function PropertyCard({
             </View>
           </View>
 
-          <Pressable
-            onPress={() => onPressDetail(property.id)}
-            style={({ pressed }) => [styles.detailBtn, pressed && styles.detailBtnPressed]}>
-            <Text style={styles.detailBtnText}>Lihat Detail</Text>
-            <AppIcon name="chevron-right" size={16} color="#FFFFFF" />
-          </Pressable>
+          <View style={styles.footerActions}>
+            {onPressEdit && (
+              <Pressable
+                accessibilityLabel={`Edit ${property.name}`}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onPressEdit(property.id);
+                }}
+                style={({ pressed }) => [styles.editBtn, pressed && styles.editBtnPressed]}>
+                <AppIcon name="create-outline" size={15} color={Palette.primary[600]} />
+                <Text style={styles.editBtnText}>Edit</Text>
+              </Pressable>
+            )}
+
+            <Pressable
+              onPress={() => onPressDetail(property.id)}
+              style={({ pressed }) => [styles.detailBtn, pressed && styles.detailBtnPressed]}>
+              <Text style={styles.detailBtnText}>Lihat Detail</Text>
+              <AppIcon name="chevron-right" size={16} color="#FFFFFF" />
+            </Pressable>
+          </View>
         </View>
       </View>
     </Pressable>
@@ -320,5 +337,30 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_600SemiBold',
     fontWeight: '600',
     color: '#FFFFFF',
+  },
+  footerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  editBtn: {
+    backgroundColor: Palette.primary[50],
+    borderWidth: 1,
+    borderColor: Palette.primary[200],
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  editBtnPressed: {
+    backgroundColor: Palette.primary[100],
+  },
+  editBtnText: {
+    fontSize: 13,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[700],
   },
 });

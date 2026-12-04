@@ -13,6 +13,7 @@ import (
 
 const (
 	defaultAvatarBucket          = "user-avatar"
+	defaultKostPhotosBucket      = "kost-photos"
 	defaultAvatarSignedURLTTLSec = 900
 	maxAvatarSignedURLTTLSec     = 3600
 )
@@ -30,6 +31,7 @@ type Config struct {
 	SupabaseURL                  string
 	SupabaseServiceRoleKey       string
 	SupabaseAvatarBucket         string
+	SupabaseKostPhotosBucket     string
 	SupabaseAvatarSignedURLTTL   time.Duration
 	supabaseAvatarSignedTTLInput string
 
@@ -58,6 +60,7 @@ func Load() (*Config, error) {
 		SupabaseURL:                  strings.TrimRight(strings.TrimSpace(os.Getenv("SUPABASE_URL")), "/"),
 		SupabaseServiceRoleKey:       strings.TrimSpace(os.Getenv("SUPABASE_SERVICE_ROLE_KEY")),
 		SupabaseAvatarBucket:         getEnv("SUPABASE_AVATAR_BUCKET", defaultAvatarBucket),
+		SupabaseKostPhotosBucket:     getEnv("SUPABASE_KOST_PHOTOS_BUCKET", defaultKostPhotosBucket),
 		supabaseAvatarSignedTTLInput: strings.TrimSpace(os.Getenv("SUPABASE_AVATAR_SIGNED_URL_TTL_SECONDS")),
 		CORSAllowedOrigins:           getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:8081"),
 	}

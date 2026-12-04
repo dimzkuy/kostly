@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -23,7 +23,13 @@ import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { CITY_OPTIONS } from '@/data/mock-data';
 import { useFacilities } from '@/hooks/use-facilities';
-import type { KostGenderType } from '@/types/kostly';
+import {
+  ApiError,
+  getOwnerPropertyById,
+  mapBackendPropertyToItem,
+  updateOwnerProperty as updateOwnerPropertyApi,
+} from '@/lib/api';
+import type { KostGenderType, PropertyItem } from '@/types/kostly';
 
 interface UploadedPhoto {
   id: string;
@@ -35,7 +41,7 @@ export default function EditPropertyScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { properties, updateOwnerProperty } = useApp();
+  const { updateOwnerProperty, refreshProperties } = useApp();
   const {
     facilities: availableFacilities,
     isLoading: facilitiesLoading,
@@ -43,36 +49,74 @@ export default function EditPropertyScreen() {
     reload: reloadFacilities,
   } = useFacilities();
 
-  const property = properties.find((p) => p.id === id);
+  const [loadedState, setLoadedState] = useState<{
+    id: string;
+    property: PropertyItem | null;
+    error: string | null;
+  } | null>(null);
 
-  // ── derive initial city index ─────────────────────────────────────────────
-  const initialCityIdx = property
-    ? Math.max(
-        CITY_OPTIONS.findIndex((c) => c.city === property.city),
-        0
-      )
-    : 0;
-
-  // ── form state pre-filled from property ──────────────────────────────────
-  const [propertyName, setPropertyName] = useState(property?.name ?? '');
-  const [genderType, setGenderType] = useState<KostGenderType>(
-    property?.genderType ?? 'CAMPUR'
-  );
-  const [description, setDescription] = useState(property?.description ?? '');
-  const [selectedCityIdx, setSelectedCityIdx] = useState(initialCityIdx);
+  const [propertyName, setPropertyName] = useState('');
+  const [genderType, setGenderType] = useState<KostGenderType>('CAMPUR');
+  const [description, setDescription] = useState('');
+  const [selectedCityIdx, setSelectedCityIdx] = useState(0);
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
-  const [fullAddress, setFullAddress] = useState(property?.address ?? '');
-  const [selectedFacilities, setSelectedFacilities] = useState<string[]>(
-    property?.facilities ?? []
-  );
-  const [photos, setPhotos] = useState<UploadedPhoto[]>(
-    (property?.gallery ?? [property?.imageUrl ?? '']).map((uri, i) => ({
-      id: `ph-${i}`,
-      uri,
-      tag: i === 0 ? 'Foto Sampul Utama' : `Foto Kost #${i + 1}`,
-    }))
-  );
+  const [fullAddress, setFullAddress] = useState('');
+  const [selectedFacilities, setSelectedFacilities] = useState<string[]>([]);
+  const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
+  const [isSaving, setIsSaving] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    getOwnerPropertyById(id)
+      .then((res) => {
+        if (cancelled) return;
+        const mapped = mapBackendPropertyToItem(res);
+        const cityIdx = Math.max(
+          CITY_OPTIONS.findIndex((c) => c.city === mapped.city),
+          0
+        );
+        setPropertyName(mapped.name);
+        setGenderType(mapped.genderType);
+        setDescription(mapped.description);
+        setSelectedCityIdx(cityIdx);
+        setFullAddress(mapped.address);
+        setSelectedFacilities(mapped.facilities);
+        setPhotos(
+          (mapped.gallery.length > 0 ? mapped.gallery : mapped.imageUrl ? [mapped.imageUrl] : []).map(
+            (uri, i) => ({
+              id: `ph-${i}`,
+              uri,
+              tag: i === 0 ? 'Foto Sampul Utama' : `Foto Kost #${i + 1}`,
+            })
+          )
+        );
+        setLoadedState({ id, property: mapped, error: null });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg =
+          err instanceof ApiError && err.status === 404
+            ? 'Properti tidak ditemukan atau Anda tidak memiliki akses.'
+            : err instanceof ApiError
+              ? err.message
+              : 'Gagal memuat data properti dari server.';
+        setLoadedState({ id, property: null, error: msg });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const isLoadingProperty = Boolean(id && loadedState?.id !== id);
+  const loadError = !id
+    ? 'ID properti tidak valid.'
+    : loadedState?.id === id
+      ? loadedState.error
+      : null;
+  const property = loadedState?.id === id ? loadedState.property : null;
 
   const selectedCity = CITY_OPTIONS[selectedCityIdx];
 
@@ -101,41 +145,65 @@ export default function EditPropertyScreen() {
     showToast('Foto gedung ditambahkan ke pratinjau.');
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!propertyName.trim() || !fullAddress.trim()) {
       showToast('Lengkapi nama properti dan alamat lengkap terlebih dahulu.');
       return;
     }
-    if (!property) return;
+    if (!property || isSaving) return;
 
-    updateOwnerProperty({
-      ...property,
-      name: propertyName.trim(),
-      genderType,
-      description: description.trim(),
-      city: selectedCity.city,
-      province: selectedCity.province,
-      address: fullAddress.trim(),
-      facilities: selectedFacilities,
-      photoCount: photos.length,
-      imageUrl: photos[0]?.uri ?? property.imageUrl,
-      gallery: photos.map((p) => p.uri),
-    });
+    const facilityIds = availableFacilities
+      .filter((f) => selectedFacilities.includes(f.name))
+      .map((f) => f.id);
 
-    showToast('Perubahan berhasil disimpan!');
-    setTimeout(() => {
-      router.replace(ROUTES.ownerProperties);
-    }, 650);
+    setIsSaving(true);
+    try {
+      const updated = await updateOwnerPropertyApi(property.id, {
+        name: propertyName.trim(),
+        description: description.trim(),
+        address: fullAddress.trim(),
+        city: selectedCity.city,
+        province: selectedCity.province,
+        facility_ids: facilityIds,
+      });
+
+      updateOwnerProperty(mapBackendPropertyToItem(updated, genderType));
+      void refreshProperties();
+      showToast('Perubahan berhasil disimpan!');
+      setTimeout(() => {
+        router.replace(ROUTES.explore);
+      }, 650);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal menyimpan perubahan ke server. Coba lagi.';
+      showToast(msg);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  // ── property not found guard ──────────────────────────────────────────────
+  // ── loading / property not found guard ────────────────────────────────────
+  if (isLoadingProperty) {
+    return (
+      <View style={styles.screen}>
+        <StackHeader title="Edit Properti" />
+        <View style={styles.notFound}>
+          <ActivityIndicator size="large" color={Palette.primary[600]} />
+          <Text style={styles.notFoundText}>Memuat data properti...</Text>
+        </View>
+      </View>
+    );
+  }
+
   if (!property) {
     return (
       <View style={styles.screen}>
         <StackHeader title="Edit Properti" />
         <View style={styles.notFound}>
           <AppIcon name="error" size={48} color={Palette.neutral[400]} />
-          <Text style={styles.notFoundText}>Properti tidak ditemukan.</Text>
+          <Text style={styles.notFoundText}>{loadError ?? 'Properti tidak ditemukan.'}</Text>
           <Pressable
             onPress={() => router.replace(ROUTES.ownerProperties)}
             style={styles.backLink}>
@@ -408,10 +476,17 @@ export default function EditPropertyScreen() {
         <ResponsiveContainer maxWidth={760}>
           <View style={styles.footerButtons}>
             <Pressable
-              onPress={handleSave}
-              style={({ pressed }) => [styles.saveBtn, pressed && styles.pressed]}>
-              <AppIcon name="check-circle" size={19} color="#FFFFFF" />
-              <Text style={styles.saveBtnText}>Simpan Perubahan</Text>
+              disabled={isSaving}
+              onPress={() => void handleSave()}
+              style={({ pressed }) => [styles.saveBtn, (pressed || isSaving) && styles.pressed]}>
+              {isSaving ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <AppIcon name="check-circle" size={19} color="#FFFFFF" />
+              )}
+              <Text style={styles.saveBtnText}>
+                {isSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => router.back()}

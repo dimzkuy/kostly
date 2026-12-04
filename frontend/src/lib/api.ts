@@ -2,7 +2,17 @@ import { Platform } from 'react-native';
 
 import { ENV } from '@/constants/env';
 import { firebaseAuth } from '@/lib/firebase';
-import type { BackendMeProfile, FacilityItem, UserRole } from '@/types/kostly';
+import type {
+  BackendMeProfile,
+  BackendPropertyListResponse,
+  BackendPropertyResponse,
+  FacilityItem,
+  KostGenderType,
+  PropertyItem,
+  PropertyStatus,
+  RoomStatus,
+  UserRole,
+} from '@/types/kostly';
 
 export type ApiErrorKind = 'unauthorized' | 'http' | 'network' | 'parse';
 
@@ -59,6 +69,27 @@ export interface AvatarUploadInput {
   uri: string;
   fileName?: string | null;
   mimeType?: string | null;
+}
+
+export interface CreatePropertyRoomPayload {
+  name: string;
+  description: string;
+  monthly_price: number;
+  capacity: number;
+  status: RoomStatus;
+}
+
+export interface CreateOwnerPropertyInput {
+  name: string;
+  description: string;
+  address: string;
+  city: string;
+  province: string;
+  status: Extract<PropertyStatus, 'DRAFT' | 'PUBLISHED'>;
+  facility_ids: string[];
+  rooms: CreatePropertyRoomPayload[];
+  propertyImages: AvatarUploadInput[];
+  roomImages: Record<number, AvatarUploadInput[]>;
 }
 
 function buildUrl(path: string): string {
@@ -278,25 +309,34 @@ export function updateMe(
   });
 }
 
-export async function uploadAvatar(
+async function appendImageToFormData(
+  formData: FormData,
+  fieldName: string,
   input: AvatarUploadInput,
-  signal?: AbortSignal
-): Promise<BackendMeProfile> {
-  const formData = new FormData();
-  const safeName = input.fileName?.trim() || 'avatar.jpg';
+  fallbackName: string
+): Promise<void> {
+  const safeName = input.fileName?.trim() || fallbackName;
   const safeType = input.mimeType?.trim() || 'image/jpeg';
 
   if (Platform.OS === 'web') {
     const fileResponse = await fetch(input.uri);
     const blob = await fileResponse.blob();
-    formData.append('avatar', blob, safeName);
+    formData.append(fieldName, blob, safeName);
   } else {
-    formData.append('avatar', {
+    formData.append(fieldName, {
       uri: input.uri,
       name: safeName,
       type: safeType,
     } as unknown as Blob);
   }
+}
+
+export async function uploadAvatar(
+  input: AvatarUploadInput,
+  signal?: AbortSignal
+): Promise<BackendMeProfile> {
+  const formData = new FormData();
+  await appendImageToFormData(formData, 'avatar', input, 'avatar.jpg');
 
   return apiRequest<BackendMeProfile>('/me/avatar', {
     method: 'POST',
@@ -320,4 +360,182 @@ export function getFacilities(signal?: AbortSignal): Promise<FacilityItem[]> {
     signal,
     requiresAuth: true,
   });
+}
+
+export async function createOwnerProperty(
+  input: CreateOwnerPropertyInput,
+  signal?: AbortSignal
+): Promise<BackendPropertyResponse> {
+  const formData = new FormData();
+  formData.append(
+    'payload',
+    JSON.stringify({
+      name: input.name,
+      description: input.description,
+      address: input.address,
+      city: input.city,
+      province: input.province,
+      status: input.status,
+      facility_ids: input.facility_ids,
+      rooms: input.rooms,
+    })
+  );
+
+  for (let i = 0; i < input.propertyImages.length; i++) {
+    await appendImageToFormData(
+      formData,
+      'property_images',
+      input.propertyImages[i],
+      `property-${i + 1}.jpg`
+    );
+  }
+
+  for (let roomIdx = 0; roomIdx < input.rooms.length; roomIdx++) {
+    const imgs = input.roomImages[roomIdx] ?? [];
+    for (let j = 0; j < imgs.length; j++) {
+      await appendImageToFormData(
+        formData,
+        `room_images_${roomIdx}`,
+        imgs[j],
+        `room-${roomIdx + 1}-${j + 1}.jpg`
+      );
+    }
+  }
+
+  return apiRequest<BackendPropertyResponse>('/owner/properties', {
+    method: 'POST',
+    body: formData,
+    signal,
+    requiresAuth: true,
+  });
+}
+
+function buildPaginationQuery(params?: { limit?: number; offset?: number }): string {
+  const qs = new URLSearchParams();
+  if (typeof params?.limit === 'number') {
+    qs.set('limit', String(params.limit));
+  }
+  if (typeof params?.offset === 'number') {
+    qs.set('offset', String(params.offset));
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : '';
+}
+
+export function getOwnerProperties(
+  params?: { limit?: number; offset?: number },
+  signal?: AbortSignal
+): Promise<BackendPropertyListResponse> {
+  return apiRequest<BackendPropertyListResponse>(
+    `/owner/properties${buildPaginationQuery(params)}`,
+    {
+      method: 'GET',
+      signal,
+      requiresAuth: true,
+    }
+  );
+}
+
+export function getProperties(
+  params?: { limit?: number; offset?: number },
+  signal?: AbortSignal
+): Promise<BackendPropertyListResponse> {
+  return apiRequest<BackendPropertyListResponse>(
+    `/properties${buildPaginationQuery(params)}`,
+    {
+      method: 'GET',
+      signal,
+      requiresAuth: true,
+    }
+  );
+}
+
+export function getOwnerPropertyById(
+  id: string,
+  signal?: AbortSignal
+): Promise<BackendPropertyResponse> {
+  return apiRequest<BackendPropertyResponse>(`/owner/properties/${encodeURIComponent(id)}`, {
+    method: 'GET',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function getPropertyById(
+  id: string,
+  signal?: AbortSignal
+): Promise<BackendPropertyResponse> {
+  return apiRequest<BackendPropertyResponse>(`/properties/${encodeURIComponent(id)}`, {
+    method: 'GET',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export interface UpdateOwnerPropertyInput {
+  name: string;
+  description: string;
+  address: string;
+  city: string;
+  province: string;
+  status?: PropertyStatus;
+  facility_ids: string[];
+}
+
+export function updateOwnerProperty(
+  id: string,
+  input: UpdateOwnerPropertyInput,
+  signal?: AbortSignal
+): Promise<BackendPropertyResponse> {
+  return apiRequest<BackendPropertyResponse>(`/owner/properties/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function mapBackendPropertyToItem(
+  prop: BackendPropertyResponse,
+  genderType: KostGenderType = 'CAMPUR'
+): PropertyItem {
+  const gallery = (prop.images ?? [])
+    .map((img) => img.url ?? '')
+    .filter((u) => u.length > 0);
+  const rooms = prop.rooms ?? [];
+  const prices = rooms.map((r) => r.monthly_price).filter((p) => p > 0);
+  const startingPrice = prices.length > 0 ? Math.min(...prices) : 0;
+
+  return {
+    id: prop.id,
+    ownerId: prop.owner_id,
+    name: prop.name,
+    description: prop.description ?? '',
+    address: prop.address,
+    city: prop.city,
+    province: prop.province,
+    genderType,
+    status: prop.status,
+    verified: false,
+    rating: 0,
+    reviewCount: 0,
+    photoCount: (prop.images ?? []).length,
+    imageUrl: gallery[0] ?? '',
+    gallery,
+    startingPrice,
+    facilities: prop.facilities ?? [],
+    hasBookingHistory: prop.has_booking_history,
+    rooms: rooms.map((rm) => ({
+      id: rm.id,
+      propertyId: rm.property_id,
+      name: rm.name,
+      description: rm.description ?? '',
+      monthlyPrice: rm.monthly_price,
+      capacity: rm.capacity,
+      status: rm.status,
+      highlights: [],
+      availableCount: rm.status === 'ACTIVE' ? 1 : 0,
+    })),
+  };
 }

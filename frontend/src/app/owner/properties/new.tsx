@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,31 +24,51 @@ import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { CITY_OPTIONS } from '@/data/mock-data';
 import { useFacilities } from '@/hooks/use-facilities';
-import type { KostGenderType, PropertyItem } from '@/types/kostly';
+import {
+  ApiError,
+  createOwnerProperty,
+  mapBackendPropertyToItem,
+  type AvatarUploadInput,
+} from '@/lib/api';
+import type {
+  KostGenderType,
+  RoomStatus,
+} from '@/types/kostly';
 
-interface UploadedPhoto {
+interface UploadedPhoto extends AvatarUploadInput {
   id: string;
-  uri: string;
   tag: string;
 }
 
-const SAMPLE_GALLERY: UploadedPhoto[] = [
-  {
-    id: 'ph-1',
-    uri: 'https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=900&q=80',
-    tag: 'Foto Sampul Utama',
-  },
-  {
-    id: 'ph-2',
-    uri: 'https://images.unsplash.com/photo-1556912173-3bb406ef7e77?auto=format&fit=crop&w=900&q=80',
-    tag: 'Ruang Bersama',
-  },
-];
+interface RoomDraft {
+  id: string;
+  name: string;
+  description: string;
+  monthlyPriceText: string;
+  capacityText: string;
+  status: RoomStatus;
+  photos: UploadedPhoto[];
+}
+
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+function createEmptyRoomDraft(index: number): RoomDraft {
+  return {
+    id: `room-draft-${Date.now()}-${index}`,
+    name: index === 1 ? 'Tipe Standar' : `Tipe Kamar ${index}`,
+    description: '',
+    monthlyPriceText: '',
+    capacityText: '1',
+    status: 'ACTIVE',
+    photos: [],
+  };
+}
 
 export default function AddPropertyScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user, addOwnerProperty } = useApp();
+  const { addOwnerProperty } = useApp();
   const {
     facilities: availableFacilities,
     isLoading: facilitiesLoading,
@@ -55,17 +76,20 @@ export default function AddPropertyScreen() {
     reload: reloadFacilities,
   } = useFacilities();
 
-  const [propertyName, setPropertyName] = useState('Kost Senopati Living Suites');
+  const [step, setStep] = useState<1 | 2>(1);
+  const [propertyName, setPropertyName] = useState('');
   const [genderType, setGenderType] = useState<KostGenderType>('CAMPUR');
-  const [description, setDescription] = useState(
-    'Hunian eksklusif dan tenang di pusat Jakarta Selatan. Dekat pusat perkantoran Senopati & SCBD, dilengkapi keamanan 24 jam serta area komunal yang nyaman untuk bersosialisasi dan WFH.'
-  );
+  const [description, setDescription] = useState('');
   const [selectedCityIdx, setSelectedCityIdx] = useState(0);
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
-  const [fullAddress, setFullAddress] = useState('Jl. Senopati Dalam II No. 14, RT 04 / RW 02');
-  const [selectedFacilities, setSelectedFacilities] = useState<string[]>([]);
-  const [photos, setPhotos] = useState<UploadedPhoto[]>(SAMPLE_GALLERY);
+  const [fullAddress, setFullAddress] = useState('');
+  const [selectedFacilityIds, setSelectedFacilityIds] = useState<string[]>([]);
+  const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
+  const [rooms, setRooms] = useState<RoomDraft[]>(() => [createEmptyRoomDraft(1)]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   const selectedCity = CITY_OPTIONS[selectedCityIdx];
 
@@ -74,80 +98,237 @@ export default function AddPropertyScreen() {
     setTimeout(() => setToastMsg(null), 2600);
   };
 
-  const toggleFacility = (label: string) => {
-    setSelectedFacilities((prev) =>
-      prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label]
+  const toggleFacility = (facilityId: string) => {
+    setSelectedFacilityIds((prev) =>
+      prev.includes(facilityId)
+        ? prev.filter((item) => item !== facilityId)
+        : [...prev, facilityId]
     );
   };
 
-  const handleSimulateUpload = () => {
+  const pickImageAsset = async (): Promise<AvatarUploadInput | null> => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      showToast('Izin akses galeri diperlukan untuk memilih foto.');
+      return null;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 0.85,
+    });
+
+    if (result.canceled || !result.assets?.length) {
+      return null;
+    }
+
+    const asset = result.assets[0];
+    if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_PHOTO_BYTES) {
+      showToast('Ukuran foto maksimal 5 MB.');
+      return null;
+    }
+    if (asset.mimeType && !ALLOWED_IMAGE_MIMES.has(asset.mimeType.toLowerCase())) {
+      showToast('Format foto harus JPEG, PNG, atau WebP.');
+      return null;
+    }
+
+    return {
+      uri: asset.uri,
+      fileName: asset.fileName ?? 'photo.jpg',
+      mimeType: asset.mimeType ?? 'image/jpeg',
+    };
+  };
+
+  const handlePickPropertyPhoto = async () => {
+    if (submitting) return;
     if (photos.length >= 10) {
       showToast('Maksimal 10 foto gedung kost.');
       return;
     }
-    const newPhoto: UploadedPhoto = {
-      id: `ph-${Date.now()}`,
-      uri: 'https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?auto=format&fit=crop&w=900&q=80',
-      tag: `Area Kost #${photos.length + 1}`,
-    };
-    setPhotos((prev) => [...prev, newPhoto]);
-    showToast('Foto gedung ditambahkan ke pratinjau.');
+    const picked = await pickImageAsset();
+    if (!picked) return;
+
+    setPhotos((prev) => [
+      ...prev,
+      {
+        ...picked,
+        id: `ph-${Date.now()}-${prev.length}`,
+        tag: prev.length === 0 ? 'Foto Sampul Utama' : `Area Kost #${prev.length + 1}`,
+      },
+    ]);
   };
 
-  const buildPropertyRecord = (status: 'DRAFT' | 'PUBLISHED'): PropertyItem => ({
-    id: `prop-${Date.now()}`,
-    ownerId: user.id,
-    name: propertyName.trim() || 'Kost Baru',
-    description: description.trim(),
-    address: fullAddress.trim(),
-    landmark: '400m di belakang Ashta District 8 Mall',
-    city: selectedCity.city,
-    province: selectedCity.province,
-    genderType,
-    status,
-    verified: false,
-    rating: 5.0,
-    reviewCount: 0,
-    photoCount: photos.length,
-    imageUrl: photos[0]?.uri ?? SAMPLE_GALLERY[0].uri,
-    gallery: photos.map((p) => p.uri),
-    startingPrice: 2200000,
-    facilities: selectedFacilities,
-    hasBookingHistory: false,
-    rooms: [
-      {
-        id: `room-${Date.now()}`,
-        propertyId: `prop-${Date.now()}`,
-        name: 'Tipe Standar',
-        description: 'Kamar baru siap diatur tarif dan detailnya.',
-        monthlyPrice: 2200000,
-        capacity: 1,
-        status: 'ACTIVE',
-        highlights: ['AC', 'WiFi'],
-        availableCount: 2,
-      },
-    ],
-  });
-
-  const handleSaveDraft = () => {
-    if (!propertyName.trim()) {
-      showToast('Isi nama properti kost terlebih dahulu.');
+  const handlePickRoomPhoto = async (roomId: string) => {
+    if (submitting) return;
+    const target = rooms.find((r) => r.id === roomId);
+    if (!target) return;
+    if (target.photos.length >= 5) {
+      showToast('Maksimal 5 foto per kamar.');
       return;
     }
-    addOwnerProperty(buildPropertyRecord('DRAFT'));
-    showToast('Properti disimpan dalam status Draf.');
+    const picked = await pickImageAsset();
+    if (!picked) return;
+
+    setRooms((prev) =>
+      prev.map((rm) =>
+        rm.id === roomId
+          ? {
+              ...rm,
+              photos: [
+                ...rm.photos,
+                {
+                  ...picked,
+                  id: `rph-${Date.now()}-${rm.photos.length}`,
+                  tag: `Foto #${rm.photos.length + 1}`,
+                },
+              ],
+            }
+          : rm
+      )
+    );
+  };
+
+  const updateRoomField = <K extends keyof RoomDraft>(
+    roomId: string,
+    field: K,
+    value: RoomDraft[K]
+  ) => {
+    setRooms((prev) => prev.map((rm) => (rm.id === roomId ? { ...rm, [field]: value } : rm)));
+  };
+
+  const handleAddRoom = () => {
+    if (rooms.length >= 20) {
+      showToast('Maksimal 20 kamar per pengajuan.');
+      return;
+    }
+    setRooms((prev) => [...prev, createEmptyRoomDraft(prev.length + 1)]);
+  };
+
+  const handleRemoveRoom = (roomId: string) => {
+    if (rooms.length <= 1) {
+      showToast('Minimal harus ada 1 kamar.');
+      return;
+    }
+    setRooms((prev) => prev.filter((rm) => rm.id !== roomId));
+  };
+
+  const validateStep1 = (): string | null => {
+    const cleanName = propertyName.trim();
+    const cleanAddr = fullAddress.trim();
+    if (cleanName.length < 3 || cleanName.length > 120) {
+      return 'Nama properti kost harus 3–120 karakter.';
+    }
+    if (cleanAddr.length < 5 || cleanAddr.length > 300) {
+      return 'Alamat lengkap harus 5–300 karakter.';
+    }
+    return null;
   };
 
   const handleNextStep = () => {
-    if (!propertyName.trim() || !fullAddress.trim()) {
-      showToast('Lengkapi nama properti dan alamat lengkap terlebih dahulu.');
+    const err = validateStep1();
+    if (err) {
+      setSubmitError(err);
+      showToast(err);
       return;
     }
-    addOwnerProperty(buildPropertyRecord('DRAFT'));
-    showToast('Informasi properti valid! Mengalihkan ke Tipe Kamar...');
-    setTimeout(() => {
-      router.replace(ROUTES.ownerProperties);
-    }, 650);
+    setSubmitError(null);
+    setStep(2);
+  };
+
+  const handleSubmitProperty = async (targetStatus: 'DRAFT' | 'PUBLISHED') => {
+    if (submittingRef.current) return;
+
+    const step1Err = validateStep1();
+    if (step1Err) {
+      setSubmitError(step1Err);
+      setStep(1);
+      return;
+    }
+
+    if (rooms.length === 0) {
+      setSubmitError('Minimal 1 kamar wajib diisi.');
+      return;
+    }
+
+    const parsedRooms: {
+      name: string;
+      description: string;
+      monthly_price: number;
+      capacity: number;
+      status: RoomStatus;
+    }[] = [];
+
+    const roomImagesMap: Record<number, AvatarUploadInput[]> = {};
+
+    for (let i = 0; i < rooms.length; i++) {
+      const rm = rooms[i];
+      const rName = rm.name.trim();
+      const price = Number(rm.monthlyPriceText.replace(/\D/g, ''));
+      const cap = Number(rm.capacityText.replace(/\D/g, '') || '1');
+
+      if (!rName) {
+        setSubmitError(`Nama kamar #${i + 1} wajib diisi.`);
+        return;
+      }
+      if (!Number.isFinite(price) || price <= 0) {
+        setSubmitError(`Harga bulanan kamar "${rName}" harus lebih dari 0.`);
+        return;
+      }
+      if (!Number.isFinite(cap) || cap <= 0) {
+        setSubmitError(`Kapasitas kamar "${rName}" harus minimal 1 orang.`);
+        return;
+      }
+
+      parsedRooms.push({
+        name: rName,
+        description: rm.description.trim(),
+        monthly_price: price,
+        capacity: cap,
+        status: rm.status,
+      });
+      if (rm.photos.length > 0) {
+        roomImagesMap[i] = rm.photos;
+      }
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const created = await createOwnerProperty({
+        name: propertyName.trim(),
+        description: description.trim(),
+        address: fullAddress.trim(),
+        city: selectedCity.city,
+        province: selectedCity.province,
+        status: targetStatus,
+        facility_ids: selectedFacilityIds,
+        rooms: parsedRooms,
+        propertyImages: photos,
+        roomImages: roomImagesMap,
+      });
+
+      addOwnerProperty(mapBackendPropertyToItem(created, genderType));
+      showToast(
+        targetStatus === 'PUBLISHED'
+          ? 'Properti dan kamar berhasil diterbitkan!'
+          : 'Properti dan kamar berhasil disimpan sebagai Draf.'
+      );
+      setTimeout(() => {
+        router.replace(ROUTES.ownerProperties);
+      }, 450);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal menyimpan properti ke server. Periksa koneksi Anda dan coba lagi.';
+      setSubmitError(msg);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -164,9 +345,9 @@ export default function AddPropertyScreen() {
             <View style={styles.stepperTop}>
               <View style={styles.stepLabelRow}>
                 <View style={styles.stepCircle}>
-                  <Text style={styles.stepCircleText}>1</Text>
+                  <Text style={styles.stepCircleText}>{step}</Text>
                 </View>
-                <Text style={styles.stepCountText}>Langkah 1 dari 4</Text>
+                <Text style={styles.stepCountText}>Langkah {step} dari 2</Text>
               </View>
               <View style={styles.draftBadge}>
                 <View style={styles.draftDot} />
@@ -176,21 +357,31 @@ export default function AddPropertyScreen() {
 
             <View style={styles.progressTrack}>
               <View style={[styles.progressSeg, styles.progressSegActive]} />
-              <View style={styles.progressSeg} />
-              <View style={styles.progressSeg} />
-              <View style={styles.progressSeg} />
+              <View style={[styles.progressSeg, step === 2 && styles.progressSegActive]} />
             </View>
 
             <View style={styles.stepperFoot}>
-              <Text style={styles.stepperCurrent}>1. Info Dasar Properti</Text>
-              <Text style={styles.stepperNext}>Berikutnya: Kamar & Tarif</Text>
+              <Text style={styles.stepperCurrent}>
+                {step === 1 ? '1. Info Dasar Properti' : '2. Pengaturan Kamar & Tarif'}
+              </Text>
+              <Text style={styles.stepperNext}>
+                {step === 1 ? 'Berikutnya: Kamar & Tarif' : 'Siap disimpan ke server'}
+              </Text>
             </View>
           </ResponsiveContainer>
         </View>
 
         <ResponsiveContainer maxWidth={760}>
           <View style={styles.formContainer}>
+            {submitError && (
+              <View style={styles.submitErrorBox}>
+                <AppIcon name="error-outline" size={18} color={Palette.semantic.danger600} />
+                <Text style={styles.submitErrorText}>{submitError}</Text>
+              </View>
+            )}
 
+            {step === 1 ? (
+              <>
             {/* Card 1: Informasi Dasar Kost */}
             <View style={styles.card}>
               <View style={styles.cardHeader}>
@@ -389,11 +580,11 @@ export default function AddPropertyScreen() {
               ) : (
                 <View style={styles.facilityGrid}>
                   {availableFacilities.map((fac) => {
-                    const checked = selectedFacilities.includes(fac.name);
+                    const checked = selectedFacilityIds.includes(fac.id);
                     return (
                       <Pressable
                         key={fac.id}
-                        onPress={() => toggleFacility(fac.name)}
+                        onPress={() => toggleFacility(fac.id)}
                         style={[styles.facilityOption, checked && styles.facilityOptionActive]}>
                         <View style={[styles.checkSquare, checked && styles.checkSquareActive]}>
                           {checked && <AppIcon name="check" size={13} color="#FFFFFF" />}
@@ -430,14 +621,15 @@ export default function AddPropertyScreen() {
               </View>
 
               <Pressable
-                onPress={handleSimulateUpload}
+                disabled={submitting}
+                onPress={() => void handlePickPropertyPhoto()}
                 style={({ pressed }) => [styles.dropzone, pressed && styles.pressed]}>
                 <View style={styles.dropzoneIcon}>
                   <AppIcon name="cloud-upload" size={26} color={Palette.primary[600]} />
                 </View>
                 <Text style={styles.dropzoneTitle}>Ketuk untuk Mengunggah Foto Gedung</Text>
                 <Text style={styles.dropzoneSub}>
-                  Pencahayaan terang menarik calon penyewa lebih cepat. Hindari foto blur atau gelap.
+                  Format JPEG, PNG, atau WebP (maks. 5 MB/foto). Pencahayaan terang menarik penyewa lebih cepat.
                 </Text>
               </Pressable>
 
@@ -471,10 +663,178 @@ export default function AddPropertyScreen() {
               <View style={styles.photoNotice}>
                 <AppIcon name="verified" size={17} color={Palette.semantic.warning600} />
                 <Text style={styles.photoNoticeText}>
-                  Foto kamar tidur & kamar mandi pribadi akan diunggah pada tahap spesifikasi unit kamar.
+                  Foto kamar tidur & kamar mandi pribadi dapat diunggah pada langkah Pengaturan Kamar berikutnya.
                 </Text>
               </View>
             </View>
+              </>
+            ) : (
+              <>
+                {rooms.map((rm, idx) => (
+                  <View key={rm.id} style={styles.card}>
+                    <View style={styles.roomHeaderRow}>
+                      <View style={styles.cardHeader}>
+                        <View style={styles.cardIconBox}>
+                          <AppIcon name="bed" size={20} color={Palette.primary[600]} />
+                        </View>
+                        <View style={styles.cardHeaderText}>
+                          <Text style={styles.cardTitle}>Kamar #{idx + 1}</Text>
+                          <Text style={styles.cardSub}>Atur tipe kamar, tarif bulanan, dan kapasitas</Text>
+                        </View>
+                      </View>
+                      {rooms.length > 1 && (
+                        <Pressable
+                          disabled={submitting}
+                          onPress={() => handleRemoveRoom(rm.id)}
+                          style={({ pressed }) => [styles.removeRoomBtn, pressed && styles.pressed]}>
+                          <Text style={styles.removeRoomText}>Hapus</Text>
+                        </Pressable>
+                      )}
+                    </View>
+
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.fieldLabel}>
+                        Nama / Tipe Kamar <Text style={styles.req}>*</Text>
+                      </Text>
+                      <View style={styles.inputRow}>
+                        <TextInput
+                          value={rm.name}
+                          onChangeText={(val) => updateRoomField(rm.id, 'name', val)}
+                          editable={!submitting}
+                          maxLength={100}
+                          placeholder="Contoh: Tipe Deluxe AC"
+                          placeholderTextColor={Palette.neutral[400]}
+                          style={styles.inputField}
+                        />
+                      </View>
+                    </View>
+
+                    <View style={styles.roomSplitRow}>
+                      <View style={[styles.fieldGroup, { flex: 1 }]}>
+                        <Text style={styles.fieldLabel}>
+                          Harga / Bulan (Rp) <Text style={styles.req}>*</Text>
+                        </Text>
+                        <View style={styles.inputRow}>
+                          <TextInput
+                            value={rm.monthlyPriceText}
+                            onChangeText={(val) =>
+                              updateRoomField(rm.id, 'monthlyPriceText', val.replace(/\D/g, ''))
+                            }
+                            editable={!submitting}
+                            keyboardType="numeric"
+                            placeholder="2000000"
+                            placeholderTextColor={Palette.neutral[400]}
+                            style={styles.inputField}
+                          />
+                        </View>
+                      </View>
+
+                      <View style={[styles.fieldGroup, { width: 110 }]}>
+                        <Text style={styles.fieldLabel}>
+                          Kapasitas <Text style={styles.req}>*</Text>
+                        </Text>
+                        <View style={styles.inputRow}>
+                          <TextInput
+                            value={rm.capacityText}
+                            onChangeText={(val) =>
+                              updateRoomField(rm.id, 'capacityText', val.replace(/\D/g, ''))
+                            }
+                            editable={!submitting}
+                            keyboardType="numeric"
+                            placeholder="1"
+                            placeholderTextColor={Palette.neutral[400]}
+                            style={styles.inputField}
+                          />
+                        </View>
+                      </View>
+                    </View>
+
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.fieldLabel}>Status Kamar</Text>
+                      <View style={styles.genderGroup}>
+                        {(
+                          [
+                            { value: 'ACTIVE', label: 'Tersedia' },
+                            { value: 'INACTIVE', label: 'Nonaktif' },
+                            { value: 'MAINTENANCE', label: 'Perawatan' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = rm.status === opt.value;
+                          return (
+                            <Pressable
+                              key={opt.value}
+                              disabled={submitting}
+                              onPress={() => updateRoomField(rm.id, 'status', opt.value)}
+                              style={[styles.genderPill, active && styles.genderPillActive]}>
+                              <Text style={[styles.genderText, active && styles.genderTextActive]}>
+                                {opt.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.fieldLabel}>Deskripsi Kamar</Text>
+                      <View style={styles.inputRow}>
+                        <TextInput
+                          value={rm.description}
+                          onChangeText={(val) => updateRoomField(rm.id, 'description', val)}
+                          editable={!submitting}
+                          multiline
+                          placeholder="Ukuran kamar, fasilitas dalam kamar, dll."
+                          placeholderTextColor={Palette.neutral[400]}
+                          style={[styles.inputField, { minHeight: 56, paddingVertical: 8 }]}
+                        />
+                      </View>
+                    </View>
+
+                    <View style={styles.fieldGroup}>
+                      <View style={styles.labelRow}>
+                        <Text style={styles.fieldLabel}>Foto Kamar ({rm.photos.length}/5)</Text>
+                        <Pressable
+                          disabled={submitting}
+                          onPress={() => void handlePickRoomPhoto(rm.id)}
+                          style={styles.facilityRetryBtn}>
+                          <Text style={styles.facilityRetryText}>+ Tambah Foto</Text>
+                        </Pressable>
+                      </View>
+                      {rm.photos.length > 0 && (
+                        <View style={styles.photoGrid}>
+                          {rm.photos.map((rp) => (
+                            <View key={rp.id} style={styles.photoTile}>
+                              <Image source={{ uri: rp.uri }} style={styles.photoImg} contentFit="cover" />
+                              <Pressable
+                                accessibilityLabel="Hapus Foto Kamar"
+                                disabled={submitting}
+                                onPress={() =>
+                                  updateRoomField(
+                                    rm.id,
+                                    'photos',
+                                    rm.photos.filter((item) => item.id !== rp.id)
+                                  )
+                                }
+                                style={styles.removePhotoBtn}>
+                                <AppIcon name="close" size={15} color="#FFFFFF" />
+                              </Pressable>
+                            </View>
+                          ))}
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                ))}
+
+                <Pressable
+                  disabled={submitting}
+                  onPress={handleAddRoom}
+                  style={({ pressed }) => [styles.addRoomBtn, pressed && styles.pressed]}>
+                  <AppIcon name="add-business" size={18} color={Palette.primary[700]} />
+                  <Text style={styles.addRoomText}>Tambah Tipe Kamar Lain</Text>
+                </Pressable>
+              </>
+            )}
           </View>
         </ResponsiveContainer>
       </ScrollView>
@@ -486,20 +846,52 @@ export default function AddPropertyScreen() {
           { paddingBottom: Math.max(insets.bottom, 14) },
         ]}>
         <ResponsiveContainer maxWidth={760}>
-          <View style={styles.footerButtons}>
-            <Pressable
-              onPress={handleNextStep}
-              style={({ pressed }) => [styles.nextBtn, pressed && styles.pressed]}>
-              <Text style={styles.nextBtnText}>Lanjut ke Pengaturan Kamar</Text>
-              <AppIcon name="arrow-forward" size={19} color="#FFFFFF" />
-            </Pressable>
-            <Pressable
-              onPress={handleSaveDraft}
-              style={({ pressed }) => [styles.draftBtn, pressed && styles.pressed]}>
-              <AppIcon name="bookmark-outline" size={18} color={Palette.neutral[600]} />
-              <Text style={styles.draftBtnText}>Simpan sebagai Draf</Text>
-            </Pressable>
-          </View>
+          {step === 1 ? (
+            <View style={styles.footerButtons}>
+              <Pressable
+                disabled={submitting}
+                onPress={handleNextStep}
+                style={({ pressed }) => [styles.nextBtn, pressed && styles.pressed]}>
+                <Text style={styles.nextBtnText}>Lanjut ke Pengaturan Kamar</Text>
+                <AppIcon name="arrow-forward" size={19} color="#FFFFFF" />
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.footerButtons}>
+              <Pressable
+                disabled={submitting}
+                onPress={() => void handleSubmitProperty('PUBLISHED')}
+                style={({ pressed }) => [
+                  styles.nextBtn,
+                  submitting && { opacity: 0.7 },
+                  pressed && styles.pressed,
+                ]}>
+                {submitting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Text style={styles.nextBtnText}>Terbitkan Properti</Text>
+                    <AppIcon name="check" size={19} color="#FFFFFF" />
+                  </>
+                )}
+              </Pressable>
+              <View style={styles.roomFooterRow}>
+                <Pressable
+                  disabled={submitting}
+                  onPress={() => setStep(1)}
+                  style={({ pressed }) => [styles.draftBtn, { flex: 1 }, pressed && styles.pressed]}>
+                  <Text style={styles.draftBtnText}>Kembali</Text>
+                </Pressable>
+                <Pressable
+                  disabled={submitting}
+                  onPress={() => void handleSubmitProperty('DRAFT')}
+                  style={({ pressed }) => [styles.draftBtn, { flex: 1 }, pressed && styles.pressed]}>
+                  <AppIcon name="bookmark-outline" size={18} color={Palette.neutral[600]} />
+                  <Text style={styles.draftBtnText}>Simpan Draf</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
         </ResponsiveContainer>
       </View>
 
@@ -1161,5 +1553,67 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.85,
+  },
+  submitErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: Palette.semantic.danger50,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  submitErrorText: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.semantic.danger600,
+  },
+  roomHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  removeRoomBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: Palette.semantic.danger50,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  removeRoomText: {
+    fontSize: 12,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.semantic.danger600,
+  },
+  roomSplitRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  addRoomBtn: {
+    minHeight: 46,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Palette.primary[300],
+    backgroundColor: Palette.primary[50],
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  addRoomText: {
+    fontSize: 14,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[700],
+  },
+  roomFooterRow: {
+    flexDirection: 'row',
+    gap: 8,
   },
 });

@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -19,7 +20,13 @@ import { GenderBadge, StatusBadge, VerifiedBadge } from '@/components/ui/status-
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { formatIDR } from '@/data/mock-data';
-import type { RoomItem } from '@/types/kostly';
+import {
+  ApiError,
+  getOwnerPropertyById,
+  getPropertyById,
+  mapBackendPropertyToItem,
+} from '@/lib/api';
+import type { PropertyItem, RoomItem } from '@/types/kostly';
 
 export default function PropertyDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -27,16 +34,103 @@ export default function PropertyDetailScreen() {
   const { user, properties, wishlistIds, toggleWishlist, createBookingRequest } = useApp();
 
   const isOwner = user.role === 'OWNER';
-  const property = useMemo(
-    () => properties.find((p) => p.id === id) ?? properties[0],
+  const propertyFromContext = useMemo(
+    () => (id ? properties.find((p) => p.id === id) : undefined),
     [properties, id]
   );
-  const isOwnedByMe = isOwner && property.ownerId === user.id;
+  const [resolvedDetail, setResolvedDetail] = useState<{
+    id: string;
+    property: PropertyItem | null;
+    error: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!id || propertyFromContext) {
+      return;
+    }
+
+    let cancelled = false;
+    const fetchFn = isOwner ? getOwnerPropertyById : getPropertyById;
+    fetchFn(id)
+      .then((res) => {
+        if (cancelled) return;
+        setResolvedDetail({
+          id,
+          property: mapBackendPropertyToItem(res),
+          error: null,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const error =
+          err instanceof ApiError && err.status === 404
+            ? 'Properti tidak ditemukan atau Anda tidak memiliki akses.'
+            : err instanceof ApiError
+              ? err.message
+              : 'Gagal memuat detail properti.';
+        setResolvedDetail({
+          id,
+          property: null,
+          error,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id, isOwner, propertyFromContext]);
+
+  const isLoadingDetail = Boolean(id && !propertyFromContext && resolvedDetail?.id !== id);
+  const detailError = !id
+    ? 'ID properti tidak valid.'
+    : resolvedDetail?.id === id
+      ? resolvedDetail.error
+      : null;
+  const property = propertyFromContext ?? (resolvedDetail?.id === id ? resolvedDetail.property : null);
 
   const [selectedRoom, setSelectedRoom] = useState<RoomItem | null>(null);
   const [startDate, setStartDate] = useState('2026-12-01');
   const [durationMonths, setDurationMonths] = useState(3);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  if (isLoadingDetail && !property) {
+    return (
+      <View style={styles.screen}>
+        <StackHeader title="Detail Properti" />
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <ActivityIndicator size="large" color={Palette.primary[600]} />
+          <Text style={{ marginTop: 12, color: Palette.neutral[600], fontSize: 14 }}>
+            Memuat detail properti...
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (!property) {
+    return (
+      <View style={styles.screen}>
+        <StackHeader title="Detail Properti" />
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
+          <AppIcon name="close-circle" size={36} color={Palette.neutral[400]} />
+          <Text style={{ fontSize: 16, fontWeight: '700', color: Palette.neutral[800], textAlign: 'center' }}>
+            {detailError ?? 'Properti tidak ditemukan'}
+          </Text>
+          <Pressable
+            onPress={() => router.back()}
+            style={{
+              marginTop: 6,
+              backgroundColor: Palette.primary[600],
+              paddingHorizontal: 18,
+              paddingVertical: 10,
+              borderRadius: 12,
+            }}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 13 }}>Kembali</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   const isWishlisted = wishlistIds.includes(property.id);
 
