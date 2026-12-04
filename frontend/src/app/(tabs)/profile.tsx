@@ -291,8 +291,6 @@ export default function ProfilSayaScreen() {
               <View style={styles.contactRow}>
                 <AppIcon name="call" size={15} color={Palette.neutral[400]} />
                 <Text style={styles.contactText}>{user.phone}</Text>
-                <View style={styles.dotSep} />
-                <Text style={styles.ktpText}>KTP Terverifikasi</Text>
               </View>
             </View>
           </View>
@@ -378,16 +376,6 @@ export default function ProfilSayaScreen() {
                   <Divider />
                 </>
               )}
-              <MenuRow
-                icon="badge"
-                iconBg={Palette.primary[50]}
-                iconColor={Palette.primary[600]}
-                title="Dokumen Saya"
-                subtitle="KTP & Berkas terverifikasi"
-                subtitleColor={Palette.semantic.success600}
-                onPress={() => showToast('Dokumen KTP Anda sudah terverifikasi.')}
-              />
-              <Divider />
               <MenuRow
                 icon="receipt"
                 iconBg={Palette.neutral[100]}
@@ -708,7 +696,6 @@ function MenuRow({
   iconColor,
   title,
   subtitle,
-  subtitleColor,
   onPress,
 }: {
   icon: AppIconName;
@@ -716,7 +703,6 @@ function MenuRow({
   iconColor: string;
   title: string;
   subtitle?: string;
-  subtitleColor?: string;
   onPress: () => void;
 }) {
   return (
@@ -729,11 +715,7 @@ function MenuRow({
         </View>
         <View style={styles.rowTextWrap}>
           <Text style={styles.rowTitle}>{title}</Text>
-          {subtitle && (
-            <Text style={[styles.rowSub, subtitleColor ? { color: subtitleColor } : null]}>
-              {subtitle}
-            </Text>
-          )}
+          {subtitle && <Text style={styles.rowSub}>{subtitle}</Text>}
         </View>
       </View>
       <AppIcon name="chevron-right" size={20} color={Palette.neutral[400]} />
@@ -840,18 +822,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: 'Inter_400Regular',
     color: Palette.neutral[500],
-  },
-  dotSep: {
-    width: 4,
-    height: 4,
-    borderRadius: 9999,
-    backgroundColor: Palette.neutral[300],
-  },
-  ktpText: {
-    fontSize: 12,
-    fontFamily: 'Inter_600SemiBold',
-    fontWeight: '600',
-    color: Palette.semantic.success600,
   },
   metricsGrid: {
     flexDirection: 'row',
