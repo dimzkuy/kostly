@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
@@ -18,8 +18,13 @@ export function TabHeader({ title }: TabHeaderProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { isMobile } = useResponsive();
-  const { user, unreadNotifications, clearUnreadNotifications } = useApp();
+  const { user, unreadNotifications, clearUnreadNotifications, refreshProfile } = useApp();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const refreshedForUrlRef = useRef<string | null>(null);
+
+  const activeAvatarUrl =
+    user.avatarUrl && failedAvatarUrl !== user.avatarUrl ? user.avatarUrl : null;
 
   return (
     <>
@@ -52,7 +57,24 @@ export function TabHeader({ title }: TabHeaderProps) {
               accessibilityLabel="Profil Pengguna"
               onPress={() => router.push('/profile')}
               style={({ pressed }) => [styles.avatarCircle, pressed && styles.pressed]}>
-              <Text style={styles.avatarInitials}>{user.initials}</Text>
+              {activeAvatarUrl ? (
+                <Image
+                  key={activeAvatarUrl}
+                  source={{ uri: activeAvatarUrl }}
+                  style={styles.avatarImage}
+                  contentFit="cover"
+                  cachePolicy="none"
+                  onError={() => {
+                    setFailedAvatarUrl(activeAvatarUrl);
+                    if (refreshedForUrlRef.current !== activeAvatarUrl) {
+                      refreshedForUrlRef.current = activeAvatarUrl;
+                      void refreshProfile();
+                    }
+                  }}
+                />
+              ) : (
+                <Text style={styles.avatarInitials}>{user.initials}</Text>
+              )}
             </Pressable>
           </View>
         </View>
@@ -234,6 +256,11 @@ const styles = StyleSheet.create({
     borderColor: Palette.primary[200],
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
   },
   avatarInitials: {
     fontSize: 13,
