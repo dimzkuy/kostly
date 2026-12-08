@@ -5,6 +5,7 @@ import { Image } from 'expo-image';
 import { AppIcon } from '@/components/ui/app-icon';
 import { Palette } from '@/constants/theme';
 import { formatIDR } from '@/data/mock-data';
+import { useResponsive } from '@/hooks/use-responsive';
 import type { PropertyItem } from '@/types/kostly';
 import { GenderBadge, VerifiedBadge } from './status-badge';
 
@@ -27,6 +28,10 @@ export function PropertyCard({
   priceLabel = 'Mulai dari',
   showWishlist = true,
 }: PropertyCardProps) {
+  const { isMobile } = useResponsive();
+  const isOwnerCard = Boolean(onPressEdit);
+  const stackOwnerFooter = isOwnerCard && isMobile;
+
   const locationText = property.landmark
     ? `${property.city} • ${property.landmark}`
     : `${property.address}, ${property.city}`;
@@ -102,8 +107,12 @@ export function PropertyCard({
           ))}
         </View>
 
-        <View style={styles.footer}>
-          <View>
+        <View
+          style={[
+            styles.footer,
+            isOwnerCard && (stackOwnerFooter ? styles.footerOwnerMobile : styles.footerOwnerWide),
+          ]}>
+          <View style={styles.priceWrap}>
             <Text style={styles.priceLabel}>{priceLabel}</Text>
             <View style={styles.priceRow}>
               <Text style={styles.priceValue}>{formatIDR(property.startingPrice)}</Text>
@@ -111,27 +120,51 @@ export function PropertyCard({
             </View>
           </View>
 
-          <View style={styles.footerActions}>
-            {onPressEdit && (
+          {onPressEdit ? (
+            <View
+              style={[
+                styles.footerActions,
+                stackOwnerFooter && styles.footerActionsMobile,
+              ]}>
               <Pressable
                 accessibilityLabel={`Edit ${property.name}`}
                 onPress={(e) => {
                   e.stopPropagation();
                   onPressEdit(property.id);
                 }}
-                style={({ pressed }) => [styles.editBtn, pressed && styles.editBtnPressed]}>
+                style={({ pressed }) => [
+                  styles.editBtn,
+                  stackOwnerFooter && styles.ownerActionBtnMobile,
+                  pressed && styles.editBtnPressed,
+                ]}>
                 <AppIcon name="create-outline" size={15} color={Palette.primary[600]} />
-                <Text style={styles.editBtnText}>Edit</Text>
+                <Text style={styles.editBtnText} numberOfLines={1}>
+                  Edit
+                </Text>
               </Pressable>
-            )}
 
+              <Pressable
+                onPress={() => onPressDetail(property.id)}
+                style={({ pressed }) => [
+                  styles.detailBtn,
+                  styles.ownerDetailBtn,
+                  stackOwnerFooter && styles.ownerActionBtnMobile,
+                  pressed && styles.detailBtnPressed,
+                ]}>
+                <Text style={styles.detailBtnText} numberOfLines={1}>
+                  Lihat Detail
+                </Text>
+                <AppIcon name="chevron-right" size={16} color="#FFFFFF" />
+              </Pressable>
+            </View>
+          ) : (
             <Pressable
               onPress={() => onPressDetail(property.id)}
               style={({ pressed }) => [styles.detailBtn, pressed && styles.detailBtnPressed]}>
               <Text style={styles.detailBtnText}>Lihat Detail</Text>
               <AppIcon name="chevron-right" size={16} color="#FFFFFF" />
             </Pressable>
-          </View>
+          )}
         </View>
       </View>
     </Pressable>
@@ -298,6 +331,19 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
+  footerOwnerWide: {
+    flexWrap: 'wrap',
+    rowGap: 10,
+    columnGap: 12,
+  },
+  footerOwnerMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 12,
+  },
+  priceWrap: {
+    flexShrink: 0,
+  },
   priceLabel: {
     fontSize: 11,
     lineHeight: 14,
@@ -341,18 +387,34 @@ const styles = StyleSheet.create({
   footerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'flex-end',
+    gap: 10,
+    flexShrink: 0,
+  },
+  footerActionsMobile: {
+    width: '100%',
+    justifyContent: 'space-between',
+  },
+  ownerDetailBtn: {
+    minHeight: 38,
+    justifyContent: 'center',
+  },
+  ownerActionBtnMobile: {
+    flex: 1,
+    minHeight: 40,
   },
   editBtn: {
+    minHeight: 38,
     backgroundColor: Palette.primary[50],
     borderWidth: 1,
     borderColor: Palette.primary[200],
-    paddingHorizontal: 11,
+    paddingHorizontal: 13,
     paddingVertical: 8,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    gap: 5,
   },
   editBtnPressed: {
     backgroundColor: Palette.primary[100],
