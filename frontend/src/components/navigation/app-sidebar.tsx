@@ -31,7 +31,7 @@ export function AppSidebar() {
       activeIcon: 'home',
     },
     {
-      label: user.role === 'OWNER' ? 'Kelola Properti' : 'Jelajah Kost',
+      label: user.role === 'OWNER' ? 'Properti' : 'Jelajah Kost',
       href: ROUTES.explore,
       icon: user.role === 'OWNER' ? 'business-outline' : 'compass-outline',
       activeIcon: user.role === 'OWNER' ? 'business' : 'compass',

@@ -56,13 +56,13 @@ export default function JelajahScreen() {
     toggleWishlist,
   } = useApp();
 
+  const isOwner = user.role === 'OWNER';
+
   const [searchQuery, setSearchQuery] = useState('');
   const [chipSelection, setChipSelection] = useState<string[] | null>(null);
   const selectedChips = useMemo(
-    () =>
-      chipSelection ??
-      (user.role === 'OWNER' ? ['Semua'] : ['Jakarta Selatan', 'AC & KM Dalam']),
-    [chipSelection, user.role]
+    () => chipSelection ?? ['Jakarta Selatan', 'AC & KM Dalam'],
+    [chipSelection]
   );
   const [sortBy, setSortBy] = useState<SortOption>('Rekomendasi Terbaik');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -74,8 +74,7 @@ export default function JelajahScreen() {
       return;
     }
     setChipSelection((prev) => {
-      const current =
-        prev ?? (user.role === 'OWNER' ? ['Semua'] : ['Jakarta Selatan', 'AC & KM Dalam']);
+      const current = prev ?? ['Jakarta Selatan', 'AC & KM Dalam'];
       const withoutAll = current.filter((c) => c !== 'Semua');
       const next = withoutAll.includes(chip)
         ? withoutAll.filter((c) => c !== chip)
@@ -87,11 +86,12 @@ export default function JelajahScreen() {
   const activeFiltersCount = selectedChips.includes('Semua') ? 0 : selectedChips.length;
 
   const filteredAndSorted = useMemo(() => {
+    if (isOwner) {
+      return properties;
+    }
+
     const q = searchQuery.trim().toLowerCase();
-    const visibleProperties =
-      user.role === 'OWNER'
-        ? properties
-        : properties.filter((p) => p.status === 'PUBLISHED');
+    const visibleProperties = properties.filter((p) => p.status === 'PUBLISHED');
 
     const filtered = visibleProperties.filter((prop) => {
       const matchesSearch =
@@ -134,11 +134,11 @@ export default function JelajahScreen() {
       copy.sort((a, b) => b.rating - a.rating);
     }
     return copy;
-  }, [properties, user.role, searchQuery, selectedChips, sortBy]);
+  }, [properties, isOwner, searchQuery, selectedChips, sortBy]);
 
   return (
     <View style={styles.screen}>
-      <TabHeader title="Jelajah" />
+      <TabHeader title={isOwner ? 'Properti Saya' : 'Jelajah'} />
 
       <ScrollView
         style={styles.scroll}
@@ -148,90 +148,98 @@ export default function JelajahScreen() {
         ]}
         showsVerticalScrollIndicator={false}>
         <ResponsiveContainer>
-          {/* Search + Filter Bar */}
-          <View style={styles.searchSection}>
-            <View style={styles.searchRow}>
-              <View style={styles.searchBox}>
-                <AppIcon name="search" size={19} color={Palette.neutral[400]} />
-                <TextInput
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                  placeholder="Cari area, kampus, atau nama kost..."
-                  placeholderTextColor={Palette.neutral[400]}
-                  style={styles.searchInput}
-                />
-                {searchQuery.length > 0 && (
-                  <Pressable
-                    accessibilityLabel="Hapus pencarian"
-                    onPress={() => setSearchQuery('')}
-                    hitSlop={8}>
-                    <AppIcon name="close-circle" size={18} color={Palette.neutral[400]} />
-                  </Pressable>
-                )}
+          {/* Search + Filter Bar (TENANT only) */}
+          {!isOwner && (
+            <View style={styles.searchSection}>
+              <View style={styles.searchRow}>
+                <View style={styles.searchBox}>
+                  <AppIcon name="search" size={19} color={Palette.neutral[400]} />
+                  <TextInput
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    placeholder="Cari area, kampus, atau nama kost..."
+                    placeholderTextColor={Palette.neutral[400]}
+                    style={styles.searchInput}
+                  />
+                  {searchQuery.length > 0 && (
+                    <Pressable
+                      accessibilityLabel="Hapus pencarian"
+                      onPress={() => setSearchQuery('')}
+                      hitSlop={8}>
+                      <AppIcon name="close-circle" size={18} color={Palette.neutral[400]} />
+                    </Pressable>
+                  )}
+                </View>
+
+                <Pressable
+                  accessibilityLabel="Filter Kost"
+                  onPress={() => setFilterModalOpen(true)}
+                  style={({ pressed }) => [styles.filterBtn, pressed && styles.pressed]}>
+                  <AppIcon name="filter" size={20} color={Palette.neutral[700]} />
+                  {activeFiltersCount > 0 && (
+                    <View style={styles.filterCountBadge}>
+                      <Text style={styles.filterCountText}>{activeFiltersCount}</Text>
+                    </View>
+                  )}
+                </Pressable>
               </View>
 
-              <Pressable
-                accessibilityLabel="Filter Kost"
-                onPress={() => setFilterModalOpen(true)}
-                style={({ pressed }) => [styles.filterBtn, pressed && styles.pressed]}>
-                <AppIcon name="filter" size={20} color={Palette.neutral[700]} />
-                {activeFiltersCount > 0 && (
-                  <View style={styles.filterCountBadge}>
-                    <Text style={styles.filterCountText}>{activeFiltersCount}</Text>
-                  </View>
-                )}
-              </Pressable>
-            </View>
-
-            {/* Filter Chips */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipsRow}>
-              {EXPLORE_CHIPS.map((chip) => {
-                const active = selectedChips.includes(chip);
-                const isAll = chip === 'Semua' && active;
-                return (
-                  <Pressable
-                    key={chip}
-                    onPress={() => toggleChip(chip)}
-                    style={({ pressed }) => [
-                      styles.chip,
-                      isAll && styles.chipAllActive,
-                      !isAll && active && styles.chipSelected,
-                      pressed && styles.pressed,
-                    ]}>
-                    <Text
-                      style={[
-                        styles.chipText,
-                        isAll && styles.chipAllText,
-                        !isAll && active && styles.chipSelectedText,
+              {/* Filter Chips */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipsRow}>
+                {EXPLORE_CHIPS.map((chip) => {
+                  const active = selectedChips.includes(chip);
+                  const isAll = chip === 'Semua' && active;
+                  return (
+                    <Pressable
+                      key={chip}
+                      onPress={() => toggleChip(chip)}
+                      style={({ pressed }) => [
+                        styles.chip,
+                        isAll && styles.chipAllActive,
+                        !isAll && active && styles.chipSelected,
+                        pressed && styles.pressed,
                       ]}>
-                      {chip}
-                    </Text>
-                    {!isAll && active && (
-                      <AppIcon name="check" size={14} color={Palette.primary[600]} />
-                    )}
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
+                      <Text
+                        style={[
+                          styles.chipText,
+                          isAll && styles.chipAllText,
+                          !isAll && active && styles.chipSelectedText,
+                        ]}>
+                        {chip}
+                      </Text>
+                      {!isAll && active && (
+                        <AppIcon name="check" size={14} color={Palette.primary[600]} />
+                      )}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
 
           {/* Results Count & Sort Header */}
           <View style={styles.resultsBar}>
             <View style={styles.countRow}>
-              <Text style={styles.countStrong}>{filteredAndSorted.length} Kost Pilihan</Text>
-              <Text style={styles.countSub}>ditemukan</Text>
+              <Text style={styles.countStrong}>
+                {filteredAndSorted.length} {isOwner ? 'Properti' : 'Kost Pilihan'}
+              </Text>
+              <Text style={styles.countSub}>
+                {isOwner ? 'terdaftar' : 'ditemukan'}
+              </Text>
             </View>
 
-            <Pressable
-              onPress={() => setSortMenuOpen(true)}
-              style={({ pressed }) => [styles.sortBtn, pressed && styles.pressed]}>
-              <AppIcon name="swap-vert" size={15} color={Palette.neutral[500]} />
-              <Text style={styles.sortLabel}>{sortBy}</Text>
-              <AppIcon name="chevron-down" size={15} color={Palette.neutral[400]} />
-            </Pressable>
+            {!isOwner && (
+              <Pressable
+                onPress={() => setSortMenuOpen(true)}
+                style={({ pressed }) => [styles.sortBtn, pressed && styles.pressed]}>
+                <AppIcon name="swap-vert" size={15} color={Palette.neutral[500]} />
+                <Text style={styles.sortLabel}>{sortBy}</Text>
+                <AppIcon name="chevron-down" size={15} color={Palette.neutral[400]} />
+              </Pressable>
+            )}
           </View>
 
           {/* Cards Grid / List */}

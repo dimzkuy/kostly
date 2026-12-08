@@ -13,7 +13,6 @@ import { AppIcon } from '@/components/ui/app-icon';
 import { PropertyCard } from '@/components/ui/property-card';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { TabHeader } from '@/components/ui/screen-header';
-import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { useResponsive } from '@/hooks/use-responsive';
@@ -47,8 +46,6 @@ export default function BerandaScreen() {
 
   const popularList = filteredProperties.slice(0, 2);
   const nearbyList = filteredProperties.length > 1 ? filteredProperties.slice(1) : filteredProperties;
-
-  const activeFilterCount = 3;
 
   const ownerProperties = properties.filter((p) => p.ownerId === user.id);
   const pendingBookingsCount = bookings.filter((b) => b.status === 'PENDING').length;
@@ -107,17 +104,14 @@ export default function BerandaScreen() {
                   <AppIcon name="add-business" size={18} color="#FFFFFF" />
                   <Text style={styles.ownerPrimaryText}>Tambah Properti Kost</Text>
                 </Pressable>
-                <Pressable
-                  onPress={() => router.push(ROUTES.ownerProperties)}
-                  style={({ pressed }) => [styles.ownerSecondaryBtn, pressed && styles.pressed]}>
-                  <Text style={styles.ownerSecondaryText}>Kelola Properti</Text>
-                </Pressable>
               </View>
             </View>
           )}
 
-          {/* Search & Filter Trigger */}
-          <View style={styles.searchSection}>
+          {user.role !== 'OWNER' && (
+            <>
+              {/* Search & Filter Trigger */}
+              <View style={styles.searchSection}>
             <View style={styles.searchRow}>
               <View style={styles.searchBox}>
                 <AppIcon name="search" size={19} color={Palette.neutral[400]} />
@@ -142,8 +136,8 @@ export default function BerandaScreen() {
             </View>
           </View>
 
-          {/* Section 1: Rekomendasi Kost Terpopuler */}
-          <View style={styles.sectionHeader}>
+              {/* Section 1: Rekomendasi Kost Terpopuler */}
+              <View style={styles.sectionHeader}>
             <View style={styles.sectionTopRow}>
               <Text style={styles.sectionTitle} numberOfLines={1}>
                 Rekomendasi Kost Terpopuler
@@ -241,7 +235,9 @@ export default function BerandaScreen() {
                     />
                   </View>
                 ))}
-              </View>
+                </View>
+              </>
+            )}
             </>
           )}
         </ResponsiveContainer>
@@ -336,20 +332,6 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_600SemiBold',
     fontWeight: '600',
     color: '#FFFFFF',
-  },
-  ownerSecondaryBtn: {
-    backgroundColor: Palette.primary[50],
-    borderRadius: 12,
-    paddingVertical: 11,
-    paddingHorizontal: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ownerSecondaryText: {
-    fontSize: 13,
-    fontFamily: 'Inter_600SemiBold',
-    fontWeight: '600',
-    color: Palette.primary[700],
   },
   searchSection: {
     gap: 12,
