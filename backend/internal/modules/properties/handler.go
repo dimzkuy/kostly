@@ -46,8 +46,8 @@ func (h *Handler) Create(c *gin.Context) {
 		RoomImages: make(map[int][]UploadedPhotoFile),
 	}
 
-	contentType := c.ContentType()
-	if strings.HasPrefix(contentType, "multipart/form-data") {
+	contentType := strings.ToLower(c.GetHeader("Content-Type"))
+	if strings.Contains(contentType, "multipart/form-data") {
 		form, err := c.MultipartForm()
 		if err != nil {
 			var maxBytesErr *http.MaxBytesError
@@ -60,6 +60,9 @@ func (h *Handler) Create(c *gin.Context) {
 		}
 
 		payloadRaw := c.PostForm("payload")
+		if strings.TrimSpace(payloadRaw) == "" && len(form.Value["payload"]) > 0 {
+			payloadRaw = form.Value["payload"][0]
+		}
 		if strings.TrimSpace(payloadRaw) == "" {
 			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Missing payload field.")
 			return
@@ -173,17 +176,76 @@ func (h *Handler) UpdateOwner(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxCreatePropertyBodyBytes)
+
 	var req UpdatePropertyRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid JSON request body.")
-		return
+	var files UpdatePropertyFiles
+
+	contentType := strings.ToLower(c.GetHeader("Content-Type"))
+	if strings.Contains(contentType, "multipart/form-data") {
+		form, err := c.MultipartForm()
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				response.Error(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Total upload size exceeds allowed limit.")
+				return
+			}
+			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid multipart form payload.")
+			return
+		}
+
+		payloadRaw := c.PostForm("payload")
+		if strings.TrimSpace(payloadRaw) == "" && len(form.Value["payload"]) > 0 {
+			payloadRaw = form.Value["payload"][0]
+		}
+		if strings.TrimSpace(payloadRaw) == "" {
+			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Missing payload field.")
+			return
+		}
+		if err := json.Unmarshal([]byte(payloadRaw), &req); err != nil {
+			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid JSON in payload field.")
+			return
+		}
+
+		if coverHeaders := form.File["cover_image"]; len(coverHeaders) > 0 {
+			if len(coverHeaders) > 1 {
+				response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Only one cover_image may be uploaded.")
+				return
+			}
+			coverFiles, readErr := readMultipartImages(coverHeaders)
+			if readErr != nil {
+				response.Error(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", readErr.Error())
+				return
+			}
+			if len(coverFiles) == 1 {
+				files.CoverImage = &coverFiles[0]
+			}
+		}
+
+		if galleryHeaders := form.File["gallery_images"]; len(galleryHeaders) > 0 {
+			galleryFiles, readErr := readMultipartImages(galleryHeaders)
+			if readErr != nil {
+				response.Error(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", readErr.Error())
+				return
+			}
+			files.GalleryImages = galleryFiles
+		}
+	} else {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid JSON request body.")
+			return
+		}
 	}
 
-	updated, err := h.service.UpdateOwnerProperty(c.Request.Context(), authUser, propID, req)
+	updated, err := h.service.UpdateOwnerProperty(c.Request.Context(), authUser, propID, req, files)
 	if err != nil {
 		var valErr *ValidationError
 		if errors.As(err, &valErr) {
 			response.ErrorWithDetails(c, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed.", valErr.Details)
+			return
+		}
+		if errors.Is(err, storage.ErrNotConfigured) {
+			response.Error(c, http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "Photo storage is not configured on the server.")
 			return
 		}
 		if errors.Is(err, ErrPropertyNotFound) {

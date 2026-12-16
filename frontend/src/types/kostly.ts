@@ -60,6 +60,7 @@ export interface BackendPropertyResponse {
   id: string;
   owner_id: string;
   name: string;
+  gender_type?: KostGenderType;
   description: string | null;
   address: string;
   city: string;

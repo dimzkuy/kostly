@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -28,13 +29,15 @@ import {
   getOwnerPropertyById,
   mapBackendPropertyToItem,
   updateOwnerProperty as updateOwnerPropertyApi,
+  type AvatarUploadInput,
 } from '@/lib/api';
-import type { KostGenderType, PropertyItem } from '@/types/kostly';
+import type { BackendImageDTO, KostGenderType, PropertyItem } from '@/types/kostly';
 
-interface UploadedPhoto {
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+interface PendingUploadPhoto extends AvatarUploadInput {
   id: string;
-  uri: string;
-  tag: string;
 }
 
 export default function EditPropertyScreen() {
@@ -62,7 +65,11 @@ export default function EditPropertyScreen() {
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
   const [fullAddress, setFullAddress] = useState('');
   const [selectedFacilities, setSelectedFacilities] = useState<string[]>([]);
-  const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
+  const [existingCover, setExistingCover] = useState<BackendImageDTO | null>(null);
+  const [existingGallery, setExistingGallery] = useState<BackendImageDTO[]>([]);
+  const [removedImageIds, setRemovedImageIds] = useState<string[]>([]);
+  const [pendingCover, setPendingCover] = useState<PendingUploadPhoto | null>(null);
+  const [pendingGallery, setPendingGallery] = useState<PendingUploadPhoto[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -77,21 +84,18 @@ export default function EditPropertyScreen() {
           CITY_OPTIONS.findIndex((c) => c.city === mapped.city),
           0
         );
+        const sortedImages = [...(res.images ?? [])].sort((a, b) => a.sort_order - b.sort_order);
         setPropertyName(mapped.name);
         setGenderType(mapped.genderType);
         setDescription(mapped.description);
         setSelectedCityIdx(cityIdx);
         setFullAddress(mapped.address);
         setSelectedFacilities(mapped.facilities);
-        setPhotos(
-          (mapped.gallery.length > 0 ? mapped.gallery : mapped.imageUrl ? [mapped.imageUrl] : []).map(
-            (uri, i) => ({
-              id: `ph-${i}`,
-              uri,
-              tag: i === 0 ? 'Foto Sampul Utama' : `Foto Kost #${i + 1}`,
-            })
-          )
-        );
+        setExistingCover(sortedImages[0] ?? null);
+        setExistingGallery(sortedImages.slice(1));
+        setRemovedImageIds([]);
+        setPendingCover(null);
+        setPendingGallery([]);
         setLoadedState({ id, property: mapped, error: null });
       })
       .catch((err) => {
@@ -131,18 +135,88 @@ export default function EditPropertyScreen() {
     );
   };
 
-  const handleSimulateUpload = () => {
-    if (photos.length >= 10) {
-      showToast('Maksimal 10 foto gedung kost.');
+  const validatePickerAsset = (asset: ImagePicker.ImagePickerAsset): PendingUploadPhoto | null => {
+    if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_PHOTO_BYTES) {
+      showToast('Ukuran setiap foto maksimal 5 MB.');
+      return null;
+    }
+    const mime = asset.mimeType?.toLowerCase();
+    if (mime && !ALLOWED_IMAGE_MIMES.has(mime)) {
+      showToast('Format foto harus JPG, PNG, atau WebP.');
+      return null;
+    }
+
+    return {
+      id: `upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      uri: asset.uri,
+      mimeType: mime ?? 'image/jpeg',
+      fileName: asset.fileName ?? 'photo.jpg',
+    };
+  };
+
+  const pickSingleImage = async (): Promise<PendingUploadPhoto | null> => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      showToast('Izin akses galeri diperlukan untuk memilih foto.');
+      return null;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 0.85,
+    });
+    if (result.canceled || !result.assets?.[0]) {
+      return null;
+    }
+    return validatePickerAsset(result.assets[0]);
+  };
+
+  const savedGalleryCount = existingGallery.length;
+  const totalGalleryCount = savedGalleryCount + pendingGallery.length;
+
+  const handleReplaceCoverPhoto = async () => {
+    const picked = await pickSingleImage();
+    if (!picked) return;
+    setPendingCover(picked);
+    showToast('Foto sampul baru dipilih. Klik Simpan Perubahan untuk mengganti.');
+  };
+
+  const handleAddGalleryPhoto = async () => {
+    const remainingSlots = 10 - totalGalleryCount;
+    if (remainingSlots <= 0) {
+      showToast('Maksimal 10 foto galeri properti.');
       return;
     }
-    const newPhoto: UploadedPhoto = {
-      id: `ph-${Date.now()}`,
-      uri: 'https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?auto=format&fit=crop&w=900&q=80',
-      tag: `Area Kost #${photos.length + 1}`,
-    };
-    setPhotos((prev) => [...prev, newPhoto]);
-    showToast('Foto gedung ditambahkan ke pratinjau.');
+
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      showToast('Izin akses galeri diperlukan untuk memilih foto.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: true,
+      selectionLimit: remainingSlots,
+      allowsEditing: false,
+      quality: 0.85,
+    });
+    if (result.canceled || !result.assets?.length) {
+      return;
+    }
+
+    const validPicked: PendingUploadPhoto[] = [];
+    for (const asset of result.assets.slice(0, remainingSlots)) {
+      const validated = validatePickerAsset(asset);
+      if (validated) {
+        validPicked.push(validated);
+      }
+    }
+    if (validPicked.length === 0) return;
+
+    setPendingGallery((prev) => [...prev, ...validPicked]);
+    showToast(`${validPicked.length} foto galeri ditambahkan ke pratinjau.`);
   };
 
   const handleSave = async () => {
@@ -160,11 +234,15 @@ export default function EditPropertyScreen() {
     try {
       const updated = await updateOwnerPropertyApi(property.id, {
         name: propertyName.trim(),
+        gender_type: genderType,
         description: description.trim(),
         address: fullAddress.trim(),
         city: selectedCity.city,
         province: selectedCity.province,
         facility_ids: facilityIds,
+        remove_image_ids: removedImageIds.length > 0 ? removedImageIds : undefined,
+        coverImage: pendingCover,
+        galleryImages: pendingGallery,
       });
 
       updateOwnerProperty(mapBackendPropertyToItem(updated, genderType));
@@ -425,46 +503,127 @@ export default function EditPropertyScreen() {
                     <AppIcon name="camera-add" size={20} color={Palette.primary[600]} />
                   </View>
                   <View style={styles.cardHeaderText}>
-                    <Text style={styles.cardTitle}>Foto Utama Gedung Kost</Text>
-                    <Text style={styles.cardSub}>Maksimal 10 foto (JPG/PNG)</Text>
+                    <Text style={styles.cardTitle}>Foto Utama &amp; Galeri Kost</Text>
+                    <Text style={styles.cardSub}>Maksimal 10 foto (JPG/PNG/WebP, maks. 5 MB)</Text>
                   </View>
                 </View>
                 <View style={styles.photoCountBadge}>
-                  <Text style={styles.photoCountText}>{photos.length}/10 Foto</Text>
+                  <Text style={styles.photoCountText}>
+                    {savedGalleryCount} Galeri{pendingGallery.length > 0 ? ` (+${pendingGallery.length})` : ''}
+                  </Text>
                 </View>
               </View>
 
-              <Pressable
-                onPress={handleSimulateUpload}
-                style={({ pressed }) => [styles.dropzone, pressed && styles.pressed]}>
-                <View style={styles.dropzoneIcon}>
-                  <AppIcon name="cloud-upload" size={26} color={Palette.primary[600]} />
-                </View>
-                <Text style={styles.dropzoneTitle}>Ketuk untuk Menambah Foto</Text>
-                <Text style={styles.dropzoneSub}>Foto baru akan ditambahkan ke galeri properti.</Text>
-              </Pressable>
-
-              <View style={styles.photoGrid}>
-                {photos.map((photo, index) => (
-                  <View key={photo.id} style={styles.photoTile}>
-                    <Image source={{ uri: photo.uri }} style={styles.photoImg} contentFit="cover" />
-                    <View
-                      style={[
-                        styles.photoTag,
-                        index === 0 ? styles.photoTagPrimary : styles.photoTagSecondary,
-                      ]}>
-                      <Text style={styles.photoTagText}>{photo.tag}</Text>
-                    </View>
+              {/* Cover Photo Replacement */}
+              <View style={styles.coverSection}>
+                <View style={styles.coverHeaderRow}>
+                  <Text style={styles.fieldLabel}>Foto Sampul Utama</Text>
+                  <View style={styles.coverActionsRow}>
+                    {pendingCover && (
+                      <Pressable
+                        onPress={() => setPendingCover(null)}
+                        style={({ pressed }) => [styles.coverCancelBtn, pressed && styles.pressed]}>
+                        <Text style={styles.coverCancelText}>Batal Ganti</Text>
+                      </Pressable>
+                    )}
                     <Pressable
-                      accessibilityLabel="Hapus Foto"
-                      onPress={() =>
-                        setPhotos((prev) => prev.filter((item) => item.id !== photo.id))
-                      }
-                      style={styles.removePhotoBtn}>
-                      <AppIcon name="close" size={15} color="#FFFFFF" />
+                      onPress={() => void handleReplaceCoverPhoto()}
+                      style={({ pressed }) => [styles.coverReplaceBtn, pressed && styles.pressed]}>
+                      <AppIcon name="camera" size={14} color={Palette.primary[700]} />
+                      <Text style={styles.coverReplaceText}>
+                        {pendingCover || existingCover ? 'Ganti Foto Sampul' : 'Pilih Foto Sampul'}
+                      </Text>
                     </Pressable>
                   </View>
-                ))}
+                </View>
+
+                {(pendingCover?.uri || existingCover?.url) ? (
+                  <View style={styles.coverPreviewTile}>
+                    <Image
+                      source={{ uri: pendingCover?.uri ?? existingCover?.url ?? '' }}
+                      style={styles.photoImg}
+                      contentFit="cover"
+                    />
+                    <View style={[styles.photoTag, styles.photoTagPrimary]}>
+                      <Text style={styles.photoTagText}>
+                        {pendingCover ? 'Foto Sampul Baru (Belum Disimpan)' : 'Foto Sampul Utama'}
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => void handleReplaceCoverPhoto()}
+                    style={({ pressed }) => [styles.dropzone, pressed && styles.pressed]}>
+                    <View style={styles.dropzoneIcon}>
+                      <AppIcon name="cloud-upload" size={26} color={Palette.primary[600]} />
+                    </View>
+                    <Text style={styles.dropzoneTitle}>Pilih Foto Sampul Utama</Text>
+                    <Text style={styles.dropzoneSub}>Foto ini tampil sebagai gambar utama kartu properti.</Text>
+                  </Pressable>
+                )}
+              </View>
+
+              {/* Gallery Addition */}
+              <View style={styles.gallerySection}>
+                <View style={styles.coverHeaderRow}>
+                  <Text style={styles.fieldLabel}>Galeri Foto</Text>
+                  <Text style={styles.cardSub}>
+                    {savedGalleryCount}/10 tersimpan{pendingGallery.length > 0 ? ` • ${pendingGallery.length} baru` : ''}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => void handleAddGalleryPhoto()}
+                  style={({ pressed }) => [styles.dropzone, pressed && styles.pressed]}>
+                  <View style={styles.dropzoneIcon}>
+                    <AppIcon name="cloud-upload" size={24} color={Palette.primary[600]} />
+                  </View>
+                  <Text style={styles.dropzoneTitle}>Tambah Foto Galeri</Text>
+                  <Text style={styles.dropzoneSub}>
+                    Pilih satu atau beberapa foto galeri tanpa mengganti foto sampul.
+                  </Text>
+                </Pressable>
+
+                {(existingGallery.length > 0 || pendingGallery.length > 0) && (
+                  <View style={styles.photoGrid}>
+                    {existingGallery.map((photo, index) => (
+                      <View key={photo.id} style={styles.photoTile}>
+                        <Image
+                          source={{ uri: photo.url ?? '' }}
+                          style={styles.photoImg}
+                          contentFit="cover"
+                        />
+                        <View style={[styles.photoTag, styles.photoTagSecondary]}>
+                          <Text style={styles.photoTagText}>{`Galeri #${index + 1}`}</Text>
+                        </View>
+                        <Pressable
+                          accessibilityLabel="Hapus Foto Galeri"
+                          onPress={() => {
+                            setRemovedImageIds((prev) => [...prev, photo.id]);
+                            setExistingGallery((prev) => prev.filter((item) => item.id !== photo.id));
+                          }}
+                          style={styles.removePhotoBtn}>
+                          <AppIcon name="close" size={15} color="#FFFFFF" />
+                        </Pressable>
+                      </View>
+                    ))}
+                    {pendingGallery.map((photo, index) => (
+                      <View key={photo.id} style={styles.photoTile}>
+                        <Image source={{ uri: photo.uri }} style={styles.photoImg} contentFit="cover" />
+                        <View style={[styles.photoTag, styles.photoTagSecondary]}>
+                          <Text style={styles.photoTagText}>{`Baru #${index + 1}`}</Text>
+                        </View>
+                        <Pressable
+                          accessibilityLabel="Hapus Foto Baru"
+                          onPress={() =>
+                            setPendingGallery((prev) => prev.filter((item) => item.id !== photo.id))
+                          }
+                          style={styles.removePhotoBtn}>
+                          <AppIcon name="close" size={15} color="#FFFFFF" />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                )}
               </View>
             </View>
           </View>
@@ -936,5 +1095,66 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_600SemiBold',
     fontWeight: '600',
     color: Palette.primary[700],
+  },
+  coverSection: {
+    gap: 10,
+  },
+  coverHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  coverActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  coverReplaceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Palette.primary[50],
+    borderWidth: 1,
+    borderColor: Palette.primary[200],
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  coverReplaceText: {
+    fontSize: 12,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[700],
+  },
+  coverCancelBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Palette.neutral[300],
+    backgroundColor: Palette.neutral[0],
+  },
+  coverCancelText: {
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.neutral[600],
+  },
+  coverPreviewTile: {
+    position: 'relative',
+    width: '100%',
+    height: 190,
+    borderRadius: 12,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: Palette.neutral[200],
+    backgroundColor: Palette.neutral[100],
+  },
+  gallerySection: {
+    gap: 10,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: Palette.neutral[100],
   },
 });

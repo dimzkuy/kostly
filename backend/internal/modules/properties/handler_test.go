@@ -139,6 +139,7 @@ func (m *mockPropertiesRepo) CreatePropertyWithRooms(_ context.Context, params N
 		ID:                params.ID,
 		OwnerID:           params.OwnerID,
 		Name:              params.Name,
+		GenderType:        params.GenderType,
 		Description:       params.Description,
 		Address:           params.Address,
 		City:              params.City,
@@ -164,7 +165,8 @@ func (m *mockPropertiesRepo) ListOwnerProperties(_ context.Context, ownerID uuid
 	return paginateMockProperties(matched, params), nil
 }
 
-func (m *mockPropertiesRepo) UpdateOwnerProperty(_ context.Context, params UpdatePropertyParams) (*CreatedProperty, error) {
+func (m *mockPropertiesRepo) UpdateOwnerProperty(_ context.Context, params UpdatePropertyParams) (*UpdateOwnerPropertyResult, error) {
+	m.calls++
 	m.lastOwnerFilter = params.OwnerID
 	facNames := make([]string, 0, len(params.FacilityIDs))
 	for _, fid := range params.FacilityIDs {
@@ -174,9 +176,13 @@ func (m *mockPropertiesRepo) UpdateOwnerProperty(_ context.Context, params Updat
 		}
 		facNames = append(facNames, name)
 	}
+	if m.failTx {
+		return nil, errors.New("tx failed: update error")
+	}
 	for i := range m.stored {
 		if m.stored[i].ID == params.PropertyID && m.stored[i].OwnerID == params.OwnerID {
 			m.stored[i].Name = params.Name
+			m.stored[i].GenderType = params.GenderType
 			m.stored[i].Description = params.Description
 			m.stored[i].Address = params.Address
 			m.stored[i].City = params.City
@@ -185,8 +191,84 @@ func (m *mockPropertiesRepo) UpdateOwnerProperty(_ context.Context, params Updat
 				m.stored[i].Status = *params.Status
 			}
 			m.stored[i].FacilityNames = facNames
+
+			obsoleteCandidates := make([]string, 0)
+			if len(params.RemoveImageIDs) > 0 && len(m.stored[i].Images) > 1 {
+				coverID := m.stored[i].Images[0].ID
+				remSet := make(map[uuid.UUID]struct{}, len(params.RemoveImageIDs))
+				for _, rid := range params.RemoveImageIDs {
+					if rid != coverID {
+						remSet[rid] = struct{}{}
+					}
+				}
+				kept := make([]CreatedImage, 0, len(m.stored[i].Images))
+				for _, img := range m.stored[i].Images {
+					if _, del := remSet[img.ID]; del {
+						obsoleteCandidates = append(obsoleteCandidates, img.StoragePath)
+					} else {
+						kept = append(kept, img)
+					}
+				}
+				m.stored[i].Images = kept
+			}
+
+			if params.CoverImage != nil {
+				if len(m.stored[i].Images) > 0 {
+					oldPath := m.stored[i].Images[0].StoragePath
+					m.stored[i].Images[0].StoragePath = params.CoverImage.StoragePath
+					if oldPath != params.CoverImage.StoragePath {
+						obsoleteCandidates = append(obsoleteCandidates, oldPath)
+					}
+				} else {
+					m.stored[i].Images = append(m.stored[i].Images, CreatedImage{
+						ID:          params.CoverImage.ID,
+						StoragePath: params.CoverImage.StoragePath,
+						SortOrder:   0,
+					})
+				}
+			}
+
+			if len(params.GalleryImages) > 0 {
+				maxSort := 0
+				for _, img := range m.stored[i].Images {
+					if img.SortOrder > maxSort {
+						maxSort = img.SortOrder
+					}
+				}
+				for idx, gi := range params.GalleryImages {
+					m.stored[i].Images = append(m.stored[i].Images, CreatedImage{
+						ID:          gi.ID,
+						StoragePath: gi.StoragePath,
+						SortOrder:   maxSort + 1 + idx,
+					})
+				}
+			}
+
+			obsoleteKeys := make([]string, 0, len(obsoleteCandidates))
+			for _, cand := range obsoleteCandidates {
+				stillReferenced := false
+				for _, prop := range m.stored {
+					for _, img := range prop.Images {
+						if img.StoragePath == cand {
+							stillReferenced = true
+							break
+						}
+					}
+					if stillReferenced {
+						break
+					}
+				}
+				if !stillReferenced {
+					obsoleteKeys = append(obsoleteKeys, cand)
+				}
+			}
+
 			cp := m.stored[i]
-			return &cp, nil
+			cp.Images = append([]CreatedImage(nil), m.stored[i].Images...)
+			return &UpdateOwnerPropertyResult{
+				Property:          &cp,
+				ObsoleteImageKeys: obsoleteKeys,
+			}, nil
 		}
 	}
 	return nil, ErrPropertyNotFound
@@ -719,6 +801,612 @@ func TestPropertyVisibilityAndOwnership(t *testing.T) {
 		}
 		if env.Data.Name != "Own Draft Updated" {
 			t.Fatalf("expected updated name, got %q", env.Data.Name)
+		}
+	})
+}
+
+func buildMultipartUpdateReq(t *testing.T, payload any, coverImage []byte, galleryImages [][]byte) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	rawJSON, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := writer.WriteField("payload", string(rawJSON)); err != nil {
+		t.Fatalf("WriteField payload: %v", err)
+	}
+	if len(coverImage) > 0 {
+		part, err := writer.CreateFormFile("cover_image", "cover.jpg")
+		if err != nil {
+			t.Fatalf("CreateFormFile cover_image: %v", err)
+		}
+		_, _ = part.Write(coverImage)
+	}
+	for i, img := range galleryImages {
+		part, err := writer.CreateFormFile("gallery_images", fmt.Sprintf("gallery-%d.png", i))
+		if err != nil {
+			t.Fatalf("CreateFormFile gallery_images: %v", err)
+		}
+		_, _ = part.Write(img)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close writer: %v", err)
+	}
+
+	return &http.Request{
+		Method: http.MethodPatch,
+		Header: http.Header{"Content-Type": []string{writer.FormDataContentType()}},
+		Body:   ioNopCloser(&body),
+	}
+}
+
+func ioNopCloser(b *bytes.Buffer) *nopReadCloser {
+	return &nopReadCloser{Reader: bytes.NewReader(b.Bytes())}
+}
+
+type nopReadCloser struct {
+	*bytes.Reader
+}
+
+func (n *nopReadCloser) Close() error { return nil }
+
+func TestUpdatePropertyGenderAndCoverPhoto(t *testing.T) {
+	jpegBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 32)...)
+	pngBytes := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, make([]byte, 32)...)
+
+	setup := func(failTx bool, failUploadIdx int) (*gin.Engine, *mockPropertiesRepo, *mockStorageClient, uuid.UUID, string, string) {
+		repo := &mockPropertiesRepo{failTx: failTx}
+		store := &mockStorageClient{objects: map[string]string{}, failUploadAtIdx: failUploadIdx}
+		r, ownerID := setupPropertiesTestRouter(repo, store)
+
+		propID := uuid.New()
+		oldCoverPath := fmt.Sprintf("properties/%s/old-cover.jpg", propID)
+		galleryPath := fmt.Sprintf("properties/%s/gallery-1.png", propID)
+		store.objects["kost-photos/"+oldCoverPath] = "image/jpeg"
+		store.objects["kost-photos/"+galleryPath] = "image/png"
+
+		now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+		repo.stored = []CreatedProperty{
+			{
+				ID:         propID,
+				OwnerID:    ownerID,
+				Name:       "Kost Wawa",
+				GenderType: "CAMPUR",
+				Address:    "Jl. Senopati No. 1",
+				City:       "Jakarta Selatan",
+				Province:   "DKI Jakarta",
+				Status:     "PUBLISHED",
+				Images: []CreatedImage{
+					{ID: uuid.New(), StoragePath: oldCoverPath, SortOrder: 0},
+					{ID: uuid.New(), StoragePath: galleryPath, SortOrder: 1},
+				},
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		}
+		return r, repo, store, propID, oldCoverPath, galleryPath
+	}
+
+	t.Run("Bug 1: updates gender_type from CAMPUR to PUTRA and persists on GET", func(t *testing.T) {
+		r, _, _, propID, _, _ := setup(false, 0)
+		body := `{"name":"Kost Wawa","gender_type":"PUTRA","description":"Nyaman","address":"Jl. Senopati No. 1","city":"Jakarta Selatan","province":"DKI Jakarta","facility_ids":[]}`
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var patchEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &patchEnv); err != nil {
+			t.Fatalf("decode PATCH: %v", err)
+		}
+		if patchEnv.Data.GenderType != "PUTRA" {
+			t.Fatalf("expected gender_type=PUTRA in PATCH response, got %q", patchEnv.Data.GenderType)
+		}
+
+		getReq := httptest.NewRequest(http.MethodGet, "/api/v1/owner/properties/"+propID.String(), nil)
+		getReq.Header.Set("Authorization", "Bearer owner-token")
+		getRec := httptest.NewRecorder()
+		r.ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("GET expected 200, got %d", getRec.Code)
+		}
+		var getEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(getRec.Body.Bytes(), &getEnv); err != nil {
+			t.Fatalf("decode GET: %v", err)
+		}
+		if getEnv.Data.GenderType != "PUTRA" {
+			t.Fatalf("expected persisted gender_type=PUTRA on GET, got %q", getEnv.Data.GenderType)
+		}
+	})
+
+	t.Run("Bug 1: rejects invalid gender_type with 400 VALIDATION_ERROR", func(t *testing.T) {
+		r, _, _, propID, _, _ := setup(false, 0)
+		body := `{"name":"Kost Wawa","gender_type":"INVALID","description":"","address":"Jl. Senopati No. 1","city":"Jakarta Selatan","province":"DKI Jakarta","facility_ids":[]}`
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("Bug 2: replacing cover_image replaces slot 0 without adding a new photo and cleans up old cover", func(t *testing.T) {
+		r, _, store, propID, oldCoverPath, galleryPath := setup(false, 0)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Wawa",
+			GenderType: "PUTRI",
+			Address:    "Jl. Senopati No. 1",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, jpegBytes, nil)
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var env struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(env.Data.Images) != 2 {
+			t.Fatalf("expected image count to stay 2 (replace cover, not append), got %d", len(env.Data.Images))
+		}
+		if env.Data.Images[0].StoragePath == oldCoverPath {
+			t.Fatalf("expected images[0] storage_path to be replaced, still %q", oldCoverPath)
+		}
+		if env.Data.Images[1].StoragePath != galleryPath {
+			t.Fatalf("expected gallery image at index 1 to be preserved, got %q", env.Data.Images[1].StoragePath)
+		}
+		if _, exists := store.objects["kost-photos/"+oldCoverPath]; exists {
+			t.Fatalf("expected old cover object %q to be deleted after DB commit", oldCoverPath)
+		}
+		if _, exists := store.objects["kost-photos/"+galleryPath]; !exists {
+			t.Fatalf("expected gallery object %q to remain in storage", galleryPath)
+		}
+	})
+
+	t.Run("Bug 2: failed cover upload keeps DB and old cover untouched", func(t *testing.T) {
+		r, repo, store, propID, oldCoverPath, _ := setup(false, 1)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Wawa",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Senopati No. 1",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, jpegBytes, nil)
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on storage upload failure, got %d", rec.Code)
+		}
+		if repo.calls != 0 {
+			t.Fatalf("expected repo not to be called when upload fails, calls=%d", repo.calls)
+		}
+		if _, exists := store.objects["kost-photos/"+oldCoverPath]; !exists {
+			t.Fatalf("expected old cover %q to remain intact on upload failure", oldCoverPath)
+		}
+		if len(store.objects) != 2 {
+			t.Fatalf("expected storage object count to remain 2, got %d", len(store.objects))
+		}
+	})
+
+	t.Run("Bug 2: failed DB update cleans up newly uploaded cover and preserves old cover", func(t *testing.T) {
+		r, _, store, propID, oldCoverPath, galleryPath := setup(true, 0)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Wawa",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Senopati No. 1",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, jpegBytes, nil)
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on DB failure, got %d", rec.Code)
+		}
+		if _, exists := store.objects["kost-photos/"+oldCoverPath]; !exists {
+			t.Fatalf("expected old cover %q to remain intact when DB update fails", oldCoverPath)
+		}
+		if _, exists := store.objects["kost-photos/"+galleryPath]; !exists {
+			t.Fatalf("expected gallery %q to remain intact when DB update fails", galleryPath)
+		}
+		if len(store.objects) != 2 {
+			t.Fatalf("expected newly uploaded cover to be cleaned up so storage count remains 2, got %d", len(store.objects))
+		}
+	})
+
+	t.Run("Bug 2: adding gallery_images appends without replacing cover", func(t *testing.T) {
+		r, _, _, propID, oldCoverPath, _ := setup(false, 0)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Wawa",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Senopati No. 1",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, nil, [][]byte{pngBytes})
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(env.Data.Images) != 3 {
+			t.Fatalf("expected 3 images after appending 1 gallery photo, got %d", len(env.Data.Images))
+		}
+		if env.Data.Images[0].StoragePath != oldCoverPath {
+			t.Fatalf("expected cover image to remain unchanged, got %q", env.Data.Images[0].StoragePath)
+		}
+	})
+
+	t.Run("Bug 1: multipart PATCH updates gender_type to PUTRA and PUTRI and persists across GET", func(t *testing.T) {
+		r, _, _, propID, _, _ := setup(false, 0)
+
+		for _, targetGender := range []string{"PUTRA", "PUTRI"} {
+			payload := UpdatePropertyRequest{
+				Name:       "Kost Wawa",
+				GenderType: targetGender,
+				Address:    "Jl. Senopati No. 1",
+				City:       "Jakarta Selatan",
+				Province:   "DKI Jakarta",
+			}
+			baseReq := buildMultipartUpdateReq(t, payload, nil, nil)
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+			req.Header = baseReq.Header
+			req.Header.Set("Authorization", "Bearer owner-token")
+
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("multipart PATCH (%s) expected 200, got %d (body=%s)", targetGender, rec.Code, rec.Body.String())
+			}
+
+			var patchEnv struct {
+				Data PropertyResponse `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &patchEnv); err != nil {
+				t.Fatalf("decode PATCH (%s): %v", targetGender, err)
+			}
+			if patchEnv.Data.GenderType != targetGender {
+				t.Fatalf("expected PATCH gender_type=%s, got %q", targetGender, patchEnv.Data.GenderType)
+			}
+
+			getReq := httptest.NewRequest(http.MethodGet, "/api/v1/owner/properties/"+propID.String(), nil)
+			getReq.Header.Set("Authorization", "Bearer owner-token")
+			getRec := httptest.NewRecorder()
+			r.ServeHTTP(getRec, getReq)
+			if getRec.Code != http.StatusOK {
+				t.Fatalf("GET (%s) expected 200, got %d", targetGender, getRec.Code)
+			}
+			var getEnv struct {
+				Data PropertyResponse `json:"data"`
+			}
+			if err := json.Unmarshal(getRec.Body.Bytes(), &getEnv); err != nil {
+				t.Fatalf("decode GET (%s): %v", targetGender, err)
+			}
+			if getEnv.Data.GenderType != targetGender {
+				t.Fatalf("expected persisted GET gender_type=%s, got %q", targetGender, getEnv.Data.GenderType)
+			}
+		}
+	})
+}
+
+func TestPropertyPhotoGalleryManagement(t *testing.T) {
+	jpegBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 32)...)
+	pngBytes := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, make([]byte, 32)...)
+
+	setup := func(failTx bool, failUploadIdx int) (*gin.Engine, *mockPropertiesRepo, *mockStorageClient, uuid.UUID, uuid.UUID, uuid.UUID, string, string) {
+		repo := &mockPropertiesRepo{failTx: failTx}
+		store := &mockStorageClient{objects: map[string]string{}, failUploadAtIdx: failUploadIdx}
+		r, ownerID := setupPropertiesTestRouter(repo, store)
+
+		propID := uuid.New()
+		coverID := uuid.New()
+		gallery1ID := uuid.New()
+		coverPath := fmt.Sprintf("properties/%s/cover.jpg", propID)
+		gallery1Path := fmt.Sprintf("properties/%s/gallery-1.png", propID)
+		store.objects["kost-photos/"+coverPath] = "image/jpeg"
+		store.objects["kost-photos/"+gallery1Path] = "image/png"
+
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		repo.stored = []CreatedProperty{
+			{
+				ID:         propID,
+				OwnerID:    ownerID,
+				Name:       "Kost Galeri",
+				GenderType: "CAMPUR",
+				Address:    "Jl. Melati No. 12",
+				City:       "Jakarta Selatan",
+				Province:   "DKI Jakarta",
+				Status:     "PUBLISHED",
+				Images: []CreatedImage{
+					{ID: coverID, StoragePath: coverPath, SortOrder: 0},
+					{ID: gallery1ID, StoragePath: gallery1Path, SortOrder: 1},
+				},
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		}
+		return r, repo, store, propID, coverID, gallery1ID, coverPath, gallery1Path
+	}
+
+	t.Run("uploads multiple gallery images in one operation while keeping cover and existing gallery intact", func(t *testing.T) {
+		r, _, store, propID, _, _, coverPath, gallery1Path := setup(false, 0)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Galeri",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Melati No. 12",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, nil, [][]byte{pngBytes, jpegBytes})
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		var env struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(env.Data.Images) != 4 {
+			t.Fatalf("expected 4 total images (1 cover + 3 gallery), got %d", len(env.Data.Images))
+		}
+		if env.Data.Images[0].StoragePath != coverPath {
+			t.Fatalf("expected cover image unchanged at index 0, got %q", env.Data.Images[0].StoragePath)
+		}
+		if env.Data.Images[1].StoragePath != gallery1Path {
+			t.Fatalf("expected existing gallery image unchanged at index 1, got %q", env.Data.Images[1].StoragePath)
+		}
+		if len(store.objects) != 4 {
+			t.Fatalf("expected 4 objects in storage, got %d", len(store.objects))
+		}
+	})
+
+	t.Run("deletes individual gallery image without affecting cover and protects cover from remove_image_ids", func(t *testing.T) {
+		r, _, store, propID, coverID, gallery1ID, coverPath, gallery1Path := setup(false, 0)
+		payload := UpdatePropertyRequest{
+			Name:           "Kost Galeri",
+			GenderType:     "CAMPUR",
+			Address:        "Jl. Melati No. 12",
+			City:           "Jakarta Selatan",
+			Province:       "DKI Jakarta",
+			RemoveImageIDs: []string{coverID.String(), gallery1ID.String()},
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, nil, nil)
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(env.Data.Images) != 1 || env.Data.Images[0].ID != coverID {
+			t.Fatalf("expected cover image to remain intact and gallery image deleted, got %+v", env.Data.Images)
+		}
+		if _, exists := store.objects["kost-photos/"+coverPath]; !exists {
+			t.Fatalf("expected cover object %q to remain in storage", coverPath)
+		}
+		if _, exists := store.objects["kost-photos/"+gallery1Path]; exists {
+			t.Fatalf("expected deleted gallery object %q to be removed from storage", gallery1Path)
+		}
+	})
+
+	t.Run("does not delete storage object if still referenced by another property", func(t *testing.T) {
+		r, repo, store, propID, _, gallery1ID, _, gallery1Path := setup(false, 0)
+		repo.stored = append(repo.stored, CreatedProperty{
+			ID:         uuid.New(),
+			OwnerID:    uuid.New(),
+			Name:       "Other Kost",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Lain",
+			City:       "Bandung",
+			Province:   "Jabar",
+			Status:     "PUBLISHED",
+			Images: []CreatedImage{
+				{ID: uuid.New(), StoragePath: gallery1Path, SortOrder: 0},
+			},
+		})
+
+		payload := UpdatePropertyRequest{
+			Name:           "Kost Galeri",
+			GenderType:     "CAMPUR",
+			Address:        "Jl. Melati No. 12",
+			City:           "Jakarta Selatan",
+			Province:       "DKI Jakarta",
+			RemoveImageIDs: []string{gallery1ID.String()},
+		}
+		baseReq := buildMultipartUpdateReq(t, payload, nil, nil)
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), baseReq.Body)
+		req.Header = baseReq.Header
+		req.Header.Set("Authorization", "Bearer owner-token")
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		if _, exists := store.objects["kost-photos/"+gallery1Path]; !exists {
+			t.Fatalf("expected shared storage object %q NOT to be deleted while still referenced", gallery1Path)
+		}
+	})
+
+	t.Run("rejects invalid file format and oversized gallery upload", func(t *testing.T) {
+		r, repo, _, propID, _, _, _, _ := setup(false, 0)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Galeri",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Melati No. 12",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+
+		// Invalid MIME (plain text)
+		badReq := buildMultipartUpdateReq(t, payload, nil, [][]byte{[]byte("not an image file")})
+		req1 := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), badReq.Body)
+		req1.Header = badReq.Header
+		req1.Header.Set("Authorization", "Bearer owner-token")
+		rec1 := httptest.NewRecorder()
+		r.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid image format, got %d", rec1.Code)
+		}
+
+		// Oversized (> 5 MB)
+		oversized := append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, make([]byte, MaxPhotoSizeBytes+10)...)
+		bigReq := buildMultipartUpdateReq(t, payload, nil, [][]byte{oversized})
+		req2 := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propID.String(), bigReq.Body)
+		req2.Header = bigReq.Header
+		req2.Header.Set("Authorization", "Bearer owner-token")
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected 413 for oversized image, got %d", rec2.Code)
+		}
+		if repo.calls != 0 {
+			t.Fatalf("expected repo not to be called for invalid uploads, calls=%d", repo.calls)
+		}
+	})
+
+	t.Run("failed gallery upload or DB update preserves existing storage objects without orphans", func(t *testing.T) {
+		// Upload failure on 2nd gallery image cleans up 1st uploaded gallery image
+		rFailUp, repoFailUp, storeFailUp, propIDUp, _, _, _, _ := setup(false, 2)
+		payload := UpdatePropertyRequest{
+			Name:       "Kost Galeri",
+			GenderType: "CAMPUR",
+			Address:    "Jl. Melati No. 12",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+		}
+		baseReqUp := buildMultipartUpdateReq(t, payload, nil, [][]byte{pngBytes, jpegBytes})
+		reqUp := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propIDUp.String(), baseReqUp.Body)
+		reqUp.Header = baseReqUp.Header
+		reqUp.Header.Set("Authorization", "Bearer owner-token")
+		recUp := httptest.NewRecorder()
+		rFailUp.ServeHTTP(recUp, reqUp)
+		if recUp.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on partial gallery upload failure, got %d", recUp.Code)
+		}
+		if repoFailUp.calls != 0 || len(storeFailUp.objects) != 2 {
+			t.Fatalf("expected 0 repo calls and 2 original storage objects, calls=%d objs=%d", repoFailUp.calls, len(storeFailUp.objects))
+		}
+
+		// DB failure cleans up uploaded gallery image and preserves existing objects
+		rFailDB, _, storeFailDB, propIDDB, _, _, coverPath, gallery1Path := setup(true, 0)
+		baseReqDB := buildMultipartUpdateReq(t, payload, nil, [][]byte{pngBytes})
+		reqDB := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+propIDDB.String(), baseReqDB.Body)
+		reqDB.Header = baseReqDB.Header
+		reqDB.Header.Set("Authorization", "Bearer owner-token")
+		recDB := httptest.NewRecorder()
+		rFailDB.ServeHTTP(recDB, reqDB)
+		if recDB.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on DB failure, got %d", recDB.Code)
+		}
+		if len(storeFailDB.objects) != 2 {
+			t.Fatalf("expected 2 original storage objects after DB rollback cleanup, got %d", len(storeFailDB.objects))
+		}
+		if _, ok := storeFailDB.objects["kost-photos/"+coverPath]; !ok {
+			t.Fatalf("expected cover object to remain intact")
+		}
+		if _, ok := storeFailDB.objects["kost-photos/"+gallery1Path]; !ok {
+			t.Fatalf("expected existing gallery object to remain intact")
+		}
+	})
+
+	t.Run("Property Detail GET returns cover and gallery without duplication and handles empty gallery", func(t *testing.T) {
+		r, repo, _, propID, _, _, coverPath, gallery1Path := setup(false, 0)
+		// Both OWNER and TENANT can retrieve published property with cover + gallery
+		for _, token := range []string{"owner-token", "tenant-token"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/properties/"+propID.String(), nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET detail (%s) expected 200, got %d", token, rec.Code)
+			}
+			var env struct {
+				Data PropertyResponse `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(env.Data.Images) != 2 || env.Data.Images[0].StoragePath != coverPath || env.Data.Images[1].StoragePath != gallery1Path {
+				t.Fatalf("unexpected detail images: %+v", env.Data.Images)
+			}
+		}
+
+		// Empty gallery (cover only)
+		repo.stored[0].Images = repo.stored[0].Images[:1]
+		reqEmpty := httptest.NewRequest(http.MethodGet, "/api/v1/properties/"+propID.String(), nil)
+		reqEmpty.Header.Set("Authorization", "Bearer tenant-token")
+		recEmpty := httptest.NewRecorder()
+		r.ServeHTTP(recEmpty, reqEmpty)
+		if recEmpty.Code != http.StatusOK {
+			t.Fatalf("expected 200 for cover-only property, got %d", recEmpty.Code)
+		}
+		var emptyEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(recEmpty.Body.Bytes(), &emptyEnv); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(emptyEnv.Data.Images) != 1 || emptyEnv.Data.Images[0].StoragePath != coverPath {
+			t.Fatalf("expected 1 cover image with empty gallery, got %+v", emptyEnv.Data.Images)
 		}
 	})
 }

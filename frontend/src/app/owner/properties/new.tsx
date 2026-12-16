@@ -299,6 +299,7 @@ export default function AddPropertyScreen() {
     try {
       const created = await createOwnerProperty({
         name: propertyName.trim(),
+        gender_type: genderType,
         description: description.trim(),
         address: fullAddress.trim(),
         city: selectedCity.city,

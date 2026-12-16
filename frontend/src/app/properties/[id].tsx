@@ -20,6 +20,7 @@ import { GenderBadge, StatusBadge, VerifiedBadge } from '@/components/ui/status-
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { formatIDR } from '@/data/mock-data';
+import { useResponsive } from '@/hooks/use-responsive';
 import {
   ApiError,
   getOwnerPropertyById,
@@ -32,6 +33,7 @@ export default function PropertyDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { user, properties, wishlistIds, toggleWishlist, createBookingRequest } = useApp();
+  const { isMobile } = useResponsive();
 
   const isOwner = user.role === 'OWNER';
   const propertyFromContext = useMemo(
@@ -92,6 +94,7 @@ export default function PropertyDetailScreen() {
   const [startDate, setStartDate] = useState('2026-12-01');
   const [durationMonths, setDurationMonths] = useState(3);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ uri: string; label: string } | null>(null);
 
   if (isLoadingDetail && !property) {
     return (
@@ -133,6 +136,7 @@ export default function PropertyDetailScreen() {
   }
 
   const isWishlisted = wishlistIds.includes(property.id);
+  const galleryImages = property.gallery.filter((uri) => Boolean(uri) && uri !== property.imageUrl);
 
   const handleConfirmBooking = () => {
     if (!selectedRoom || isOwner) return;
@@ -160,12 +164,27 @@ export default function PropertyDetailScreen() {
         showsVerticalScrollIndicator={false}>
         <ResponsiveContainer maxWidth={860}>
           {/* Cover Photo */}
-          <View style={styles.heroWrap}>
-            <Image
-              source={{ uri: property.imageUrl }}
-              style={styles.heroImage}
-              contentFit="cover"
-            />
+          <Pressable
+            accessibilityLabel="Lihat Foto Sampul"
+            disabled={!property.imageUrl}
+            onPress={() => {
+              if (property.imageUrl) {
+                setLightboxImage({ uri: property.imageUrl, label: 'Foto Sampul Utama' });
+              }
+            }}
+            style={styles.heroWrap}>
+            {property.imageUrl ? (
+              <Image
+                source={{ uri: property.imageUrl }}
+                style={styles.heroImage}
+                contentFit="cover"
+              />
+            ) : (
+              <View style={styles.heroPlaceholder}>
+                <AppIcon name="camera" size={32} color={Palette.neutral[400]} />
+                <Text style={styles.heroPlaceholderText}>Belum ada foto sampul</Text>
+              </View>
+            )}
             <View style={styles.heroTopLeft}>
               {property.verified && <VerifiedBadge />}
               <GenderBadge genderType={property.genderType} />
@@ -173,7 +192,10 @@ export default function PropertyDetailScreen() {
             {!isOwner && (
               <Pressable
                 accessibilityLabel="Simpan ke Wishlist"
-                onPress={() => toggleWishlist(property.id)}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  toggleWishlist(property.id);
+                }}
                 style={styles.wishlistBtn}>
                 <AppIcon
                   name={isWishlisted ? 'heart' : 'heart-outline'}
@@ -182,7 +204,7 @@ export default function PropertyDetailScreen() {
                 />
               </Pressable>
             )}
-          </View>
+          </Pressable>
 
           {/* Main Info Card */}
           <View style={styles.infoCard}>
@@ -279,6 +301,47 @@ export default function PropertyDetailScreen() {
               })}
             </View>
           </View>
+
+          {/* Gallery Section */}
+          <View style={styles.sectionBlock}>
+            <View style={styles.galleryHeaderRow}>
+              <Text style={styles.sectionTitle}>Galeri Foto</Text>
+              <View style={styles.galleryCountPill}>
+                <Text style={styles.galleryCountText}>{galleryImages.length} Foto</Text>
+              </View>
+            </View>
+
+            {galleryImages.length === 0 ? (
+              <View style={styles.emptyGalleryBox}>
+                <AppIcon name="camera" size={22} color={Palette.neutral[400]} />
+                <Text style={styles.emptyGalleryText}>
+                  Belum ada foto galeri tambahan untuk properti ini.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.galleryGrid}>
+                {galleryImages.map((uri, idx) => (
+                  <Pressable
+                    key={`${uri}-${idx}`}
+                    accessibilityLabel={`Lihat Galeri Foto #${idx + 1}`}
+                    onPress={() =>
+                      setLightboxImage({ uri, label: `Galeri Foto #${idx + 1}` })
+                    }
+                    style={({ pressed }) => [
+                      styles.galleryThumbWrap,
+                      isMobile ? styles.galleryCol2 : styles.galleryCol3,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Image
+                      source={{ uri }}
+                      style={styles.galleryThumbImg}
+                      contentFit="cover"
+                    />
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          </View>
         </ResponsiveContainer>
       </ScrollView>
 
@@ -369,6 +432,33 @@ export default function PropertyDetailScreen() {
           </Pressable>
         </Modal>
       )}
+
+      <Modal
+        transparent
+        visible={!!lightboxImage}
+        animationType="fade"
+        onRequestClose={() => setLightboxImage(null)}>
+        <Pressable style={styles.lightboxBackdrop} onPress={() => setLightboxImage(null)}>
+          <Pressable style={styles.lightboxCard} onPress={() => {}}>
+            <View style={styles.lightboxHeader}>
+              <Text style={styles.lightboxTitle}>{lightboxImage?.label ?? 'Preview Foto'}</Text>
+              <Pressable
+                accessibilityLabel="Tutup Preview Foto"
+                onPress={() => setLightboxImage(null)}
+                hitSlop={8}>
+                <AppIcon name="close" size={22} color={Palette.neutral[700]} />
+              </Pressable>
+            </View>
+            {lightboxImage && (
+              <Image
+                source={{ uri: lightboxImage.uri }}
+                style={styles.lightboxImage}
+                contentFit="contain"
+              />
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <ToastBanner visible={!!toastMsg} message={toastMsg ?? ''} />
     </View>
@@ -785,5 +875,107 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.85,
+  },
+  heroPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  heroPlaceholderText: {
+    fontSize: 13,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.neutral[500],
+  },
+  galleryHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  galleryCountPill: {
+    backgroundColor: Palette.primary[50],
+    borderWidth: 1,
+    borderColor: Palette.primary[200],
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 9999,
+  },
+  galleryCountText: {
+    fontSize: 12,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[700],
+  },
+  emptyGalleryBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Palette.neutral[0],
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Palette.neutral[200],
+    padding: 16,
+  },
+  emptyGalleryText: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[500],
+  },
+  galleryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  galleryThumbWrap: {
+    height: 150,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: Palette.neutral[200],
+    borderWidth: 1,
+    borderColor: Palette.neutral[200],
+  },
+  galleryCol2: {
+    width: '48%',
+  },
+  galleryCol3: {
+    width: '31.8%',
+  },
+  galleryThumbImg: {
+    width: '100%',
+    height: '100%',
+  },
+  lightboxBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.82)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  lightboxCard: {
+    width: '100%',
+    maxWidth: 820,
+    backgroundColor: Palette.neutral[0],
+    borderRadius: 18,
+    padding: 14,
+    gap: 12,
+  },
+  lightboxHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  lightboxTitle: {
+    fontSize: 15,
+    fontFamily: 'Manrope_700Bold',
+    fontWeight: '700',
+    color: Palette.neutral[900],
+  },
+  lightboxImage: {
+    width: '100%',
+    height: 420,
+    borderRadius: 12,
+    backgroundColor: Palette.neutral[100],
   },
 });

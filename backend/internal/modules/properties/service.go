@@ -37,6 +37,7 @@ func (e *ValidationError) Error() string {
 // CreatePropertyRequest is the JSON payload inside multipart field "payload".
 type CreatePropertyRequest struct {
 	Name        string              `json:"name"`
+	GenderType  string              `json:"gender_type"`
 	Description string              `json:"description"`
 	Address     string              `json:"address"`
 	City        string              `json:"city"`
@@ -48,13 +49,21 @@ type CreatePropertyRequest struct {
 
 // UpdatePropertyRequest is the JSON payload for PATCH /api/v1/owner/properties/:id.
 type UpdatePropertyRequest struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Address     string   `json:"address"`
-	City        string   `json:"city"`
-	Province    string   `json:"province"`
-	Status      *string  `json:"status,omitempty"`
-	FacilityIDs []string `json:"facility_ids"`
+	Name           string   `json:"name"`
+	GenderType     string   `json:"gender_type"`
+	Description    string   `json:"description"`
+	Address        string   `json:"address"`
+	City           string   `json:"city"`
+	Province       string   `json:"province"`
+	Status         *string  `json:"status,omitempty"`
+	FacilityIDs    []string `json:"facility_ids"`
+	RemoveImageIDs []string `json:"remove_image_ids,omitempty"`
+}
+
+// UpdatePropertyFiles holds optional uploaded image files for PATCH /api/v1/owner/properties/:id.
+type UpdatePropertyFiles struct {
+	CoverImage    *UploadedPhotoFile
+	GalleryImages []UploadedPhotoFile
 }
 
 // CreateRoomRequest represents a single room configuration in CreatePropertyRequest.
@@ -82,6 +91,7 @@ type PropertyResponse struct {
 	ID                uuid.UUID      `json:"id"`
 	OwnerID           uuid.UUID      `json:"owner_id"`
 	Name              string         `json:"name"`
+	GenderType        string         `json:"gender_type"`
 	Description       *string        `json:"description"`
 	Address           string         `json:"address"`
 	City              string         `json:"city"`
@@ -128,7 +138,7 @@ type PropertyListResponse struct {
 // Service defines business operations for the properties module.
 type Service interface {
 	Create(ctx context.Context, authUser middleware.AuthUser, req CreatePropertyRequest, files CreatePropertyFiles) (*PropertyResponse, error)
-	UpdateOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID, req UpdatePropertyRequest) (*PropertyResponse, error)
+	UpdateOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID, req UpdatePropertyRequest, files UpdatePropertyFiles) (*PropertyResponse, error)
 	ListOwnerProperties(ctx context.Context, authUser middleware.AuthUser, limit, offset int) (*PropertyListResponse, error)
 	ListPublishedProperties(ctx context.Context, limit, offset int) (*PropertyListResponse, error)
 	GetOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID) (*PropertyResponse, error)
@@ -274,6 +284,11 @@ func validateCreateProperty(
 		details["status"] = "Status must be DRAFT or PUBLISHED."
 	}
 
+	genderType, ok := normalizeGenderType(req.GenderType)
+	if !ok {
+		details["gender_type"] = "Gender type must be CAMPUR, PUTRA, or PUTRI."
+	}
+
 	var descPtr *string
 	if trimmedDesc := strings.TrimSpace(req.Description); trimmedDesc != "" {
 		if utf8.RuneCountInString(trimmedDesc) > 2000 {
@@ -416,6 +431,7 @@ func validateCreateProperty(
 		ID:          propertyID,
 		OwnerID:     ownerID,
 		Name:        name,
+		GenderType:  genderType,
 		Description: descPtr,
 		Address:     address,
 		City:        city,
@@ -440,11 +456,29 @@ func detectSupportedImage(data []byte) (string, string, bool) {
 	}
 }
 
+func normalizeGenderType(raw string) (string, bool) {
+	gt := strings.ToUpper(strings.TrimSpace(raw))
+	if gt == "" {
+		return "CAMPUR", true
+	}
+	switch gt {
+	case "CAMPUR", "PUTRA", "PUTRI":
+		return gt, true
+	default:
+		return "", false
+	}
+}
+
 func (s *service) toPropertyResponse(ctx context.Context, created *CreatedProperty) *PropertyResponse {
+	genderType := created.GenderType
+	if genderType == "" {
+		genderType = "CAMPUR"
+	}
 	resp := &PropertyResponse{
 		ID:                created.ID,
 		OwnerID:           created.OwnerID,
 		Name:              created.Name,
+		GenderType:        genderType,
 		Description:       created.Description,
 		Address:           created.Address,
 		City:              created.City,
@@ -505,7 +539,7 @@ func normalizePagination(limit, offset int) (int, int) {
 	return limit, offset
 }
 
-func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID, req UpdatePropertyRequest) (*PropertyResponse, error) {
+func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID, req UpdatePropertyRequest, files UpdatePropertyFiles) (*PropertyResponse, error) {
 	if authUser.UserID == uuid.Nil {
 		return nil, errors.New("authenticated user_id is missing")
 	}
@@ -515,6 +549,11 @@ func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.A
 	name := strings.TrimSpace(req.Name)
 	if len(name) < 3 || utf8.RuneCountInString(name) > 120 {
 		details["name"] = "Property name must be between 3 and 120 characters."
+	}
+
+	genderType, gtOK := normalizeGenderType(req.GenderType)
+	if !gtOK {
+		details["gender_type"] = "Gender type must be CAMPUR, PUTRA, or PUTRI."
 	}
 
 	address := strings.TrimSpace(req.Address)
@@ -565,22 +604,127 @@ func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.A
 		}
 	}
 
+	removeImageIDs := make([]uuid.UUID, 0, len(req.RemoveImageIDs))
+	seenRem := make(map[uuid.UUID]struct{}, len(req.RemoveImageIDs))
+	for _, rawID := range req.RemoveImageIDs {
+		parsed, err := uuid.Parse(strings.TrimSpace(rawID))
+		if err != nil || parsed == uuid.Nil {
+			details["remove_image_ids"] = "All remove_image_ids must be valid UUIDs."
+			break
+		}
+		if _, dup := seenRem[parsed]; !dup {
+			seenRem[parsed] = struct{}{}
+			removeImageIDs = append(removeImageIDs, parsed)
+		}
+	}
+
+	var coverUpload *preparedUpload
+	var coverParam *NewImageParams
+	if files.CoverImage != nil {
+		if len(files.CoverImage.Data) == 0 || len(files.CoverImage.Data) > MaxPhotoSizeBytes {
+			details["cover_image"] = "Cover photo must be non-empty and at most 5 MB."
+		} else if mimeType, ext, ok := detectSupportedImage(files.CoverImage.Data); !ok {
+			details["cover_image"] = "Cover photo must be JPEG, PNG, or WebP."
+		} else {
+			imgID := uuid.New()
+			path := fmt.Sprintf("properties/%s/%s%s", propertyID.String(), imgID.String(), ext)
+			coverUpload = &preparedUpload{
+				id:          imgID,
+				storagePath: path,
+				mimeType:    mimeType,
+				data:        files.CoverImage.Data,
+				sortOrder:   0,
+			}
+			coverParam = &NewImageParams{
+				ID:          imgID,
+				StoragePath: path,
+				SortOrder:   0,
+			}
+		}
+	}
+
+	if len(files.GalleryImages) > MaxPropertyPhotos {
+		details["gallery_images"] = fmt.Sprintf("At most %d gallery photos can be added at once.", MaxPropertyPhotos)
+	}
+	galleryUploads := make([]preparedUpload, 0, len(files.GalleryImages))
+	galleryParams := make([]NewImageParams, 0, len(files.GalleryImages))
+	for i, gf := range files.GalleryImages {
+		if len(gf.Data) == 0 || len(gf.Data) > MaxPhotoSizeBytes {
+			details["gallery_images"] = "Each gallery photo must be non-empty and at most 5 MB."
+			break
+		}
+		mimeType, ext, ok := detectSupportedImage(gf.Data)
+		if !ok {
+			details["gallery_images"] = "Gallery photos must be JPEG, PNG, or WebP."
+			break
+		}
+		imgID := uuid.New()
+		path := fmt.Sprintf("properties/%s/%s%s", propertyID.String(), imgID.String(), ext)
+		galleryUploads = append(galleryUploads, preparedUpload{
+			id:          imgID,
+			storagePath: path,
+			mimeType:    mimeType,
+			data:        gf.Data,
+			sortOrder:   i + 1,
+		})
+		galleryParams = append(galleryParams, NewImageParams{
+			ID:          imgID,
+			StoragePath: path,
+			SortOrder:   i + 1,
+		})
+	}
+
 	if len(details) > 0 {
 		return nil, &ValidationError{Details: details}
 	}
 
-	updated, err := s.repo.UpdateOwnerProperty(ctx, UpdatePropertyParams{
-		PropertyID:  propertyID,
-		OwnerID:     authUser.UserID,
-		Name:        name,
-		Description: descPtr,
-		Address:     address,
-		City:        city,
-		Province:    province,
-		Status:      statusPtr,
-		FacilityIDs: facilityIDs,
+	hasUploads := coverUpload != nil || len(galleryUploads) > 0
+	if hasUploads && s.storage == nil {
+		return nil, storage.ErrNotConfigured
+	}
+
+	uploadedPaths := make([]string, 0, 1+len(galleryUploads))
+	cleanupNewUploads := func() {
+		for i := len(uploadedPaths) - 1; i >= 0; i-- {
+			p := uploadedPaths[i]
+			if delErr := s.storage.DeleteObject(ctx, s.bucket, p); delErr != nil && !errors.Is(delErr, storage.ErrObjectNotFound) {
+				log.Printf("properties: failed to clean up new upload %q: %v", p, delErr)
+			}
+		}
+	}
+
+	if coverUpload != nil {
+		if err := s.storage.UploadObject(ctx, s.bucket, coverUpload.storagePath, coverUpload.mimeType, coverUpload.data); err != nil {
+			return nil, fmt.Errorf("uploading cover image: %w", err)
+		}
+		uploadedPaths = append(uploadedPaths, coverUpload.storagePath)
+	}
+
+	for _, gu := range galleryUploads {
+		if err := s.storage.UploadObject(ctx, s.bucket, gu.storagePath, gu.mimeType, gu.data); err != nil {
+			cleanupNewUploads()
+			return nil, fmt.Errorf("uploading gallery image: %w", err)
+		}
+		uploadedPaths = append(uploadedPaths, gu.storagePath)
+	}
+
+	res, err := s.repo.UpdateOwnerProperty(ctx, UpdatePropertyParams{
+		PropertyID:     propertyID,
+		OwnerID:        authUser.UserID,
+		Name:           name,
+		GenderType:     genderType,
+		Description:    descPtr,
+		Address:        address,
+		City:           city,
+		Province:       province,
+		Status:         statusPtr,
+		FacilityIDs:    facilityIDs,
+		CoverImage:     coverParam,
+		GalleryImages:  galleryParams,
+		RemoveImageIDs: removeImageIDs,
 	})
 	if err != nil {
+		cleanupNewUploads()
 		if errors.Is(err, ErrInvalidFacilityIDs) {
 			return nil, &ValidationError{
 				Details: map[string]string{
@@ -591,7 +735,16 @@ func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.A
 		return nil, err
 	}
 
-	return s.toPropertyResponse(ctx, updated), nil
+	// Best-effort cleanup of replaced/removed storage objects after DB commit succeeds.
+	if s.storage != nil {
+		for _, oldKey := range res.ObsoleteImageKeys {
+			if delErr := s.storage.DeleteObject(ctx, s.bucket, oldKey); delErr != nil && !errors.Is(delErr, storage.ErrObjectNotFound) {
+				log.Printf("properties: failed to delete obsolete storage object %q: %v", oldKey, delErr)
+			}
+		}
+	}
+
+	return s.toPropertyResponse(ctx, res.Property), nil
 }
 
 func (s *service) ListOwnerProperties(ctx context.Context, authUser middleware.AuthUser, limit, offset int) (*PropertyListResponse, error) {

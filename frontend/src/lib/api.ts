@@ -81,6 +81,7 @@ export interface CreatePropertyRoomPayload {
 
 export interface CreateOwnerPropertyInput {
   name: string;
+  gender_type?: KostGenderType;
   description: string;
   address: string;
   city: string;
@@ -371,6 +372,7 @@ export async function createOwnerProperty(
     'payload',
     JSON.stringify({
       name: input.name,
+      gender_type: input.gender_type,
       description: input.description,
       address: input.address,
       city: input.city,
@@ -474,23 +476,64 @@ export function getPropertyById(
 
 export interface UpdateOwnerPropertyInput {
   name: string;
+  gender_type: KostGenderType;
   description: string;
   address: string;
   city: string;
   province: string;
   status?: PropertyStatus;
   facility_ids: string[];
+  remove_image_ids?: string[];
+  coverImage?: AvatarUploadInput | null;
+  galleryImages?: AvatarUploadInput[];
 }
 
-export function updateOwnerProperty(
+export async function updateOwnerProperty(
   id: string,
   input: UpdateOwnerPropertyInput,
   signal?: AbortSignal
 ): Promise<BackendPropertyResponse> {
+  const hasFiles = Boolean(input.coverImage) || Boolean(input.galleryImages?.length);
+  const payload = {
+    name: input.name,
+    gender_type: input.gender_type,
+    description: input.description,
+    address: input.address,
+    city: input.city,
+    province: input.province,
+    status: input.status,
+    facility_ids: input.facility_ids,
+    remove_image_ids: input.remove_image_ids,
+  };
+
+  if (hasFiles) {
+    const formData = new FormData();
+    formData.append('payload', JSON.stringify(payload));
+    if (input.coverImage) {
+      await appendImageToFormData(formData, 'cover_image', input.coverImage, 'cover.jpg');
+    }
+    if (input.galleryImages) {
+      for (let i = 0; i < input.galleryImages.length; i++) {
+        await appendImageToFormData(
+          formData,
+          'gallery_images',
+          input.galleryImages[i],
+          `gallery-${i + 1}.jpg`
+        );
+      }
+    }
+    return apiRequest<BackendPropertyResponse>(`/owner/properties/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: formData,
+      signal,
+      requiresAuth: true,
+    });
+  }
+
   return apiRequest<BackendPropertyResponse>(`/owner/properties/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
+    body: JSON.stringify(payload),
     signal,
     requiresAuth: true,
   });
@@ -500,9 +543,12 @@ export function mapBackendPropertyToItem(
   prop: BackendPropertyResponse,
   genderType: KostGenderType = 'CAMPUR'
 ): PropertyItem {
-  const gallery = (prop.images ?? [])
+  const sortedImages = [...(prop.images ?? [])].sort((a, b) => a.sort_order - b.sort_order);
+  const imageUrls = sortedImages
     .map((img) => img.url ?? '')
     .filter((u) => u.length > 0);
+  const coverUrl = imageUrls[0] ?? '';
+  const galleryUrls = imageUrls.slice(1);
   const rooms = prop.rooms ?? [];
   const prices = rooms.map((r) => r.monthly_price).filter((p) => p > 0);
   const startingPrice = prices.length > 0 ? Math.min(...prices) : 0;
@@ -515,14 +561,14 @@ export function mapBackendPropertyToItem(
     address: prop.address,
     city: prop.city,
     province: prop.province,
-    genderType,
+    genderType: prop.gender_type ?? genderType,
     status: prop.status,
     verified: false,
     rating: 0,
     reviewCount: 0,
-    photoCount: (prop.images ?? []).length,
-    imageUrl: gallery[0] ?? '',
-    gallery,
+    photoCount: imageUrls.length,
+    imageUrl: coverUrl,
+    gallery: galleryUrls,
     startingPrice,
     facilities: prop.facilities ?? [],
     hasBookingHistory: prop.has_booking_history,
