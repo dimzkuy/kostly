@@ -3,9 +3,12 @@ import { Platform } from 'react-native';
 import { ENV } from '@/constants/env';
 import { firebaseAuth } from '@/lib/firebase';
 import type {
+  BackendBookingListResponse,
+  BackendBookingResponse,
   BackendMeProfile,
   BackendPropertyListResponse,
   BackendPropertyResponse,
+  BookingItem,
   FacilityItem,
   KostGenderType,
   PropertyItem,
@@ -583,5 +586,115 @@ export function mapBackendPropertyToItem(
       highlights: [],
       availableCount: rm.status === 'ACTIVE' ? 1 : 0,
     })),
+  };
+}
+
+export interface CreateBookingInput {
+  room_id: string;
+  start_date: string;
+  duration_months: number;
+}
+
+export function createBooking(
+  input: CreateBookingInput,
+  signal?: AbortSignal
+): Promise<BackendBookingResponse> {
+  return apiRequest<BackendBookingResponse>('/bookings', {
+    method: 'POST',
+    body: JSON.stringify(input),
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function getTenantBookings(
+  params?: { status?: string; limit?: number; offset?: number },
+  signal?: AbortSignal
+): Promise<BackendBookingListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (typeof params?.limit === 'number') qs.set('limit', String(params.limit));
+  if (typeof params?.offset === 'number') qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<BackendBookingListResponse>(`/bookings${suffix}`, {
+    method: 'GET',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function getOwnerBookings(
+  params?: { status?: string; limit?: number; offset?: number },
+  signal?: AbortSignal
+): Promise<BackendBookingListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (typeof params?.limit === 'number') qs.set('limit', String(params.limit));
+  if (typeof params?.offset === 'number') qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<BackendBookingListResponse>(`/owner/bookings${suffix}`, {
+    method: 'GET',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function approveOwnerBooking(
+  id: string,
+  decisionNote?: string,
+  signal?: AbortSignal
+): Promise<BackendBookingResponse> {
+  return apiRequest<BackendBookingResponse>(`/owner/bookings/${encodeURIComponent(id)}/approve`, {
+    method: 'PATCH',
+    body: JSON.stringify(decisionNote ? { decision_note: decisionNote } : {}),
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function rejectOwnerBooking(
+  id: string,
+  decisionNote?: string,
+  signal?: AbortSignal
+): Promise<BackendBookingResponse> {
+  return apiRequest<BackendBookingResponse>(`/owner/bookings/${encodeURIComponent(id)}/reject`, {
+    method: 'PATCH',
+    body: JSON.stringify(decisionNote ? { decision_note: decisionNote } : {}),
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function cancelTenantBooking(
+  id: string,
+  cancellationReason?: string,
+  signal?: AbortSignal
+): Promise<BackendBookingResponse> {
+  return apiRequest<BackendBookingResponse>(`/bookings/${encodeURIComponent(id)}/cancel`, {
+    method: 'PATCH',
+    body: JSON.stringify(cancellationReason ? { cancellation_reason: cancellationReason } : {}),
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function mapBackendBookingToItem(b: BackendBookingResponse): BookingItem {
+  return {
+    id: b.id,
+    propertyId: b.property_id,
+    propertyName: b.property_name,
+    propertyCity: b.property_province ? `${b.property_city}, ${b.property_province}` : b.property_city,
+    propertyImage: b.property_image ?? '',
+    roomId: b.room_id,
+    roomName: b.room_name,
+    tenantName: b.tenant_name,
+    startDate: b.start_date,
+    endDate: b.end_date,
+    durationMonths: b.duration_months,
+    monthlyPriceSnapshot: b.monthly_price_snapshot,
+    totalPrice: b.total_price,
+    status: b.status,
+    createdAt: b.created_at,
+    decisionNote: b.decision_note ?? undefined,
   };
 }

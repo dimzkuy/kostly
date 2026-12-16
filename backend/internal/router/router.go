@@ -6,6 +6,7 @@ import (
 	"github.com/dimzkuy/kostly/internal/config"
 	"github.com/dimzkuy/kostly/internal/middleware"
 	"github.com/dimzkuy/kostly/internal/modules/auth"
+	"github.com/dimzkuy/kostly/internal/modules/bookings"
 	"github.com/dimzkuy/kostly/internal/modules/facilities"
 	"github.com/dimzkuy/kostly/internal/modules/properties"
 	"github.com/dimzkuy/kostly/internal/shared/response"
@@ -84,6 +85,20 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	ownerRoutes.GET("/properties/:id", propertiesHandler.GetOwner)
 	ownerRoutes.POST("/properties", propertiesHandler.Create)
 	ownerRoutes.PATCH("/properties/:id", propertiesHandler.UpdateOwner)
+
+	bookingsRepo := bookings.NewRepository(pool)
+	bookingsService := bookings.NewService(bookingsRepo, storageClient, cfg.SupabaseKostPhotosBucket, cfg.SupabaseAvatarSignedURLTTL)
+	bookingsHandler := bookings.NewHandler(bookingsService)
+
+	tenantRoutes := protected.Group("")
+	tenantRoutes.Use(middleware.RequireRole(middleware.RoleTenant))
+	tenantRoutes.POST("/bookings", bookingsHandler.Create)
+	tenantRoutes.GET("/bookings", bookingsHandler.ListTenant)
+	tenantRoutes.PATCH("/bookings/:id/cancel", bookingsHandler.Cancel)
+
+	ownerRoutes.GET("/bookings", bookingsHandler.ListOwner)
+	ownerRoutes.PATCH("/bookings/:id/approve", bookingsHandler.Approve)
+	ownerRoutes.PATCH("/bookings/:id/reject", bookingsHandler.Reject)
 
 	return r
 }

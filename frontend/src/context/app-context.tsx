@@ -2,14 +2,20 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { Platform } from 'react-native';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 
-import { INITIAL_BOOKINGS } from '@/data/mock-data';
 import {
   ApiError,
+  approveOwnerBooking,
+  cancelTenantBooking,
+  createBooking as createBookingApi,
   deleteAvatar as deleteAvatarApi,
   getMe,
+  getOwnerBookings,
   getOwnerProperties,
   getProperties,
+  getTenantBookings,
+  mapBackendBookingToItem,
   mapBackendPropertyToItem,
+  rejectOwnerBooking,
   updateMe,
   uploadAvatar as uploadAvatarApi,
   type AvatarUploadInput,
@@ -64,6 +70,9 @@ interface AppContextValue {
   loadMoreProperties: () => Promise<void>;
   wishlistIds: string[];
   bookings: BookingItem[];
+  isBookingsLoading: boolean;
+  bookingsError: string | null;
+  refreshBookings: () => Promise<void>;
   unreadNotifications: number;
   logout: () => Promise<void>;
   switchDemoRole: (role: UserRole) => void;
@@ -76,27 +85,14 @@ interface AppContextValue {
     roomId: string;
     startDate: string;
     durationMonths: number;
-  }) => BookingItem;
-  updateBookingStatus: (bookingId: string, status: BookingItem['status'], note?: string) => void;
+  }) => Promise<BookingItem>;
+  updateBookingStatus: (bookingId: string, status: BookingItem['status'], note?: string) => Promise<void>;
   addOwnerProperty: (property: PropertyItem) => void;
   updateOwnerProperty: (property: PropertyItem) => void;
   clearUnreadNotifications: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
-
-function computeCalendarEndDate(startDateStr: string, durationMonths: number): string {
-  const [y, m, d] = startDateStr.split('-').map(Number);
-  if (!y || !m || !d) return startDateStr;
-  const targetMonthIndex = m - 1 + durationMonths;
-  const targetYear = y + Math.floor(targetMonthIndex / 12);
-  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
-  const lastDayOfTargetMonth = new Date(targetYear, normalizedMonth + 1, 0).getDate();
-  const clampedDay = Math.min(d, lastDayOfTargetMonth);
-  const mm = String(normalizedMonth + 1).padStart(2, '0');
-  const dd = String(clampedDay).padStart(2, '0');
-  return `${targetYear}-${mm}-${dd}`;
-}
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -120,7 +116,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [propertiesError, setPropertiesError] = useState<string | null>(null);
   const [propertiesTotal, setPropertiesTotal] = useState<number>(0);
   const [wishlistIds, setWishlistIds] = useState<string[]>(['prop-senopati-01', 'prop-kebayoran-02']);
-  const [bookings, setBookings] = useState<BookingItem[]>(INITIAL_BOOKINGS);
+  const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [isBookingsLoading, setIsBookingsLoading] = useState<boolean>(false);
+  const [bookingsError, setBookingsError] = useState<string | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState(2);
 
   const profileRequestIdRef = useRef(0);
@@ -131,6 +129,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
   const isProvisioningPendingRef = useRef(false);
   const propertiesRequestIdRef = useRef(0);
+  const bookingsRequestIdRef = useRef(0);
 
   useEffect(() => {
     isProvisioningPendingRef.current = isProvisioningPending;
@@ -435,6 +434,60 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const hasMoreProperties = properties.length < propertiesTotal;
 
+  const fetchBookings = useCallback(async () => {
+    if (!firebaseUser || !profile || emailVerificationRequired) {
+      return;
+    }
+
+    const requestId = ++bookingsRequestIdRef.current;
+    setIsBookingsLoading(true);
+    setBookingsError(null);
+
+    try {
+      const res =
+        profile.role === 'OWNER'
+          ? await getOwnerBookings({ limit: 50, offset: 0 })
+          : await getTenantBookings({ limit: 50, offset: 0 });
+
+      if (requestId !== bookingsRequestIdRef.current) return;
+      setBookings(res.items.map(mapBackendBookingToItem));
+      setBookingsError(null);
+    } catch (err) {
+      if (requestId !== bookingsRequestIdRef.current) return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal memuat daftar booking. Periksa koneksi Anda dan coba lagi.';
+      setBookingsError(msg);
+    } finally {
+      if (requestId === bookingsRequestIdRef.current) {
+        setIsBookingsLoading(false);
+      }
+    }
+  }, [firebaseUser, profile, emailVerificationRequired]);
+
+  useEffect(() => {
+    if (!firebaseUser || !profile || emailVerificationRequired) {
+      bookingsRequestIdRef.current += 1;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchBookings();
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [firebaseUser, profile, emailVerificationRequired, fetchBookings]);
+
+  const effectiveBookings = useMemo(
+    () => (firebaseUser && profile && !emailVerificationRequired ? bookings : []),
+    [firebaseUser, profile, emailVerificationRequired, bookings]
+  );
+
+  const refreshBookings = useCallback(async () => {
+    await fetchBookings();
+  }, [fetchBookings]);
+
   const user = useMemo<UserProfile>(() => {
     if (!profile) {
       return mockUser;
@@ -475,7 +528,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshProperties,
       loadMoreProperties,
       wishlistIds,
-      bookings,
+      bookings: effectiveBookings,
+      isBookingsLoading,
+      bookingsError,
+      refreshBookings,
       unreadNotifications,
       logout: async () => {
         profileRequestIdRef.current += 1;
@@ -492,6 +548,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setPropertiesTotal(0);
           setPropertiesError(null);
           setIsPropertiesLoading(false);
+          setBookings([]);
+          setBookingsError(null);
+          setIsBookingsLoading(false);
           setEmailVerificationRequired(false);
           setProfileError(null);
           setIsProfileLoading(false);
@@ -549,38 +608,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : [...prev, propertyId]
         );
       },
-      createBookingRequest: ({ property, roomId, startDate, durationMonths }) => {
+      createBookingRequest: async ({ roomId, startDate, durationMonths }) => {
         if (user.role === 'OWNER') {
           throw new Error('Pemilik kost tidak diperbolehkan mengajukan sewa.');
         }
-        const room = property.rooms.find((r) => r.id === roomId) ?? property.rooms[0];
-        const endDate = computeCalendarEndDate(startDate, durationMonths);
-        const newBooking: BookingItem = {
-          id: `bk-${Date.now()}`,
-          propertyId: property.id,
-          propertyName: property.name,
-          propertyCity: `${property.city}, ${property.province}`,
-          propertyImage: property.imageUrl,
-          roomId: room.id,
-          roomName: room.name,
-          tenantName: user.fullName,
-          startDate,
-          endDate,
-          durationMonths,
-          monthlyPriceSnapshot: room.monthlyPrice,
-          totalPrice: room.monthlyPrice * durationMonths,
-          status: 'PENDING',
-          createdAt: new Date().toISOString(),
-        };
-        setBookings((prev) => [newBooking, ...prev]);
-        return newBooking;
+        const created = await createBookingApi({
+          room_id: roomId,
+          start_date: startDate,
+          duration_months: durationMonths,
+        });
+        const mapped = mapBackendBookingToItem(created);
+        setBookings((prev) => [mapped, ...prev]);
+        return mapped;
       },
-      updateBookingStatus: (bookingId, status, note) => {
-        setBookings((prev) =>
-          prev.map((b) =>
-            b.id === bookingId ? { ...b, status, decisionNote: note ?? b.decisionNote } : b
-          )
-        );
+      updateBookingStatus: async (bookingId, status, note) => {
+        let updated;
+        if (status === 'APPROVED') {
+          updated = await approveOwnerBooking(bookingId, note);
+        } else if (status === 'REJECTED') {
+          updated = await rejectOwnerBooking(bookingId, note);
+        } else if (status === 'CANCELLED') {
+          updated = await cancelTenantBooking(bookingId, note);
+        } else {
+          throw new Error('Perubahan status booking tidak didukung.');
+        }
+        const mapped = mapBackendBookingToItem(updated);
+        setBookings((prev) => prev.map((b) => (b.id === bookingId ? mapped : b)));
       },
       addOwnerProperty: (property) => {
         setProperties((prev) => [property, ...prev]);
@@ -614,7 +667,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshProperties,
       loadMoreProperties,
       wishlistIds,
-      bookings,
+      effectiveBookings,
+      isBookingsLoading,
+      bookingsError,
+      refreshBookings,
       unreadNotifications,
     ]
   );

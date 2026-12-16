@@ -29,6 +29,15 @@ import {
 } from '@/lib/api';
 import type { PropertyItem, RoomItem } from '@/types/kostly';
 
+function getDefaultBookingStartDate(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export default function PropertyDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
@@ -91,8 +100,10 @@ export default function PropertyDetailScreen() {
   const property = propertyFromContext ?? (resolvedDetail?.id === id ? resolvedDetail.property : null);
 
   const [selectedRoom, setSelectedRoom] = useState<RoomItem | null>(null);
-  const [startDate, setStartDate] = useState('2026-12-01');
+  const [startDate, setStartDate] = useState(getDefaultBookingStartDate);
   const [durationMonths, setDurationMonths] = useState(3);
+  const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
+  const [bookingError, setBookingError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ uri: string; label: string } | null>(null);
 
@@ -138,20 +149,32 @@ export default function PropertyDetailScreen() {
   const isWishlisted = wishlistIds.includes(property.id);
   const galleryImages = property.gallery.filter((uri) => Boolean(uri) && uri !== property.imageUrl);
 
-  const handleConfirmBooking = () => {
-    if (!selectedRoom || isOwner) return;
-    createBookingRequest({
-      property,
-      roomId: selectedRoom.id,
-      startDate,
-      durationMonths,
-    });
-    setSelectedRoom(null);
-    setToastMsg('Pengajuan sewa dikirim! Menunggu persetujuan pemilik.');
-    setTimeout(() => {
-      setToastMsg(null);
-      router.push('/bookings');
-    }, 900);
+  const handleConfirmBooking = async () => {
+    if (!selectedRoom || isOwner || isSubmittingBooking) return;
+    setIsSubmittingBooking(true);
+    setBookingError(null);
+    try {
+      await createBookingRequest({
+        property,
+        roomId: selectedRoom.id,
+        startDate: startDate.trim(),
+        durationMonths,
+      });
+      setSelectedRoom(null);
+      setToastMsg('Pengajuan sewa dikirim! Menunggu persetujuan pemilik.');
+      setTimeout(() => {
+        setToastMsg(null);
+        router.push('/bookings');
+      }, 900);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal mengirim pengajuan sewa. Periksa koneksi Anda dan coba lagi.';
+      setBookingError(msg);
+    } finally {
+      setIsSubmittingBooking(false);
+    }
   };
 
   return (
@@ -284,7 +307,10 @@ export default function PropertyDetailScreen() {
                       ) : (
                         <Pressable
                           disabled={!bookable}
-                          onPress={() => setSelectedRoom(room)}
+                          onPress={() => {
+                            setBookingError(null);
+                            setSelectedRoom(room);
+                          }}
                           style={({ pressed }) => [
                             styles.bookBtn,
                             !bookable && styles.bookBtnDisabled,
@@ -369,7 +395,7 @@ export default function PropertyDetailScreen() {
                 <TextInput
                   value={startDate}
                   onChangeText={setStartDate}
-                  placeholder="2026-12-01"
+                  placeholder={getDefaultBookingStartDate()}
                   style={styles.modalInput}
                 />
               </View>
@@ -423,10 +449,25 @@ export default function PropertyDetailScreen() {
                 </Text>
               </View>
 
+              {bookingError && (
+                <View style={styles.bookingErrorBox}>
+                  <AppIcon name="close-circle" size={16} color={Palette.semantic.danger600} />
+                  <Text style={styles.bookingErrorText}>{bookingError}</Text>
+                </View>
+              )}
+
               <Pressable
-                onPress={handleConfirmBooking}
-                style={({ pressed }) => [styles.confirmBtn, pressed && styles.pressed]}>
-                <Text style={styles.confirmBtnText}>Kirim Pengajuan Sewa</Text>
+                disabled={isSubmittingBooking}
+                onPress={() => void handleConfirmBooking()}
+                style={({ pressed }) => [
+                  styles.confirmBtn,
+                  (pressed || isSubmittingBooking) && styles.pressed,
+                ]}>
+                {isSubmittingBooking ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.confirmBtnText}>Kirim Pengajuan Sewa</Text>
+                )}
               </Pressable>
             </Pressable>
           </Pressable>
@@ -977,5 +1018,22 @@ const styles = StyleSheet.create({
     height: 420,
     borderRadius: 12,
     backgroundColor: Palette.neutral[100],
+  },
+  bookingErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  bookingErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.semantic.danger600,
   },
 });

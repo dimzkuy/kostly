@@ -135,3 +135,36 @@ export interface BookingItem {
   createdAt: string;
   decisionNote?: string;
 }
+
+export interface BackendBookingResponse {
+  id: string;
+  tenant_id: string;
+  tenant_name: string;
+  property_id: string;
+  property_name: string;
+  property_city: string;
+  property_province: string;
+  property_image?: string | null;
+  room_id: string;
+  room_name: string;
+  start_date: string;
+  end_date: string;
+  duration_months: number;
+  monthly_price_snapshot: number;
+  total_price: number;
+  status: BookingStatus;
+  decision_note?: string | null;
+  decided_at?: string | null;
+  cancelled_by?: string | null;
+  cancellation_reason?: string | null;
+  cancelled_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendBookingListResponse {
+  items: BackendBookingResponse[];
+  total: number;
+  limit: number;
+  offset: number;
+}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 
@@ -11,6 +11,7 @@ import { StatusBadge } from '@/components/ui/status-badge';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { formatIDR } from '@/data/mock-data';
+import { ApiError } from '@/lib/api';
 import type { BookingItem, BookingStatus } from '@/types/kostly';
 
 const BOOKING_FILTERS: { key: 'ALL' | BookingStatus; label: string }[] = [
@@ -22,10 +23,18 @@ const BOOKING_FILTERS: { key: 'ALL' | BookingStatus; label: string }[] = [
 
 export default function BookingsScreen() {
   const router = useRouter();
-  const { user, bookings, updateBookingStatus } = useApp();
+  const {
+    user,
+    bookings,
+    isBookingsLoading,
+    bookingsError,
+    refreshBookings,
+    updateBookingStatus,
+  } = useApp();
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | BookingStatus>('ALL');
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [isMutating, setIsMutating] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     booking: BookingItem;
     nextStatus: BookingStatus;
@@ -89,7 +98,22 @@ export default function BookingsScreen() {
             })}
           </ScrollView>
 
-          {filteredBookings.length === 0 ? (
+          {isBookingsLoading && bookings.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <ActivityIndicator size="large" color={Palette.primary[600]} />
+              <Text style={styles.emptyTitle}>Memuat daftar booking...</Text>
+              <Text style={styles.emptySub}>Mengambil data pengajuan sewa dari server.</Text>
+            </View>
+          ) : bookingsError && bookings.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <AppIcon name="close-circle" size={34} color={Palette.semantic.danger600} />
+              <Text style={styles.emptyTitle}>Gagal memuat booking</Text>
+              <Text style={styles.emptySub}>{bookingsError}</Text>
+              <Pressable onPress={() => void refreshBookings()} style={styles.exploreBtn}>
+                <Text style={styles.exploreBtnText}>Coba Lagi</Text>
+              </Pressable>
+            </View>
+          ) : filteredBookings.length === 0 ? (
             <View style={styles.emptyCard}>
               <AppIcon name="calendar-outline" size={34} color={Palette.neutral[400]} />
               <Text style={styles.emptyTitle}>Belum ada daftar booking</Text>
@@ -219,9 +243,14 @@ export default function BookingsScreen() {
         destructive={confirmState?.destructive}
         confirmLabel={confirmState?.nextStatus === 'APPROVED' ? 'Ya, Setujui' : 'Ya, Lanjutkan'}
         onCancel={() => setConfirmOpen(false)}
-        onConfirm={() => {
-          if (confirmState) {
-            updateBookingStatus(confirmState.booking.id, confirmState.nextStatus);
+        onConfirm={async () => {
+          if (!confirmState || isMutating) {
+            setConfirmOpen(false);
+            return;
+          }
+          setIsMutating(true);
+          try {
+            await updateBookingStatus(confirmState.booking.id, confirmState.nextStatus);
             showToast(
               confirmState.nextStatus === 'APPROVED'
                 ? 'Booking disetujui dan periode kamar dikunci.'
@@ -229,8 +258,18 @@ export default function BookingsScreen() {
                   ? 'Pengajuan booking ditolak.'
                   : 'Pengajuan booking dibatalkan.'
             );
+            setConfirmOpen(false);
+          } catch (err) {
+            const msg =
+              err instanceof ApiError
+                ? err.message
+                : 'Gagal memperbarui status booking. Coba lagi.';
+            showToast(msg);
+            setConfirmOpen(false);
+            void refreshBookings();
+          } finally {
+            setIsMutating(false);
           }
-          setConfirmOpen(false);
         }}
       />
 
