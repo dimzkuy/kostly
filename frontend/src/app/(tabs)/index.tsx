@@ -20,7 +20,7 @@ import { useResponsive } from '@/hooks/use-responsive';
 export default function BerandaScreen() {
   const router = useRouter();
   const { isMobile, columns } = useResponsive();
-  const { user, properties, wishlistIds, bookings, toggleWishlist } = useApp();
+  const { user, properties, propertiesTotal, wishlistIds, bookings, toggleWishlist } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -145,7 +145,7 @@ export default function BerandaScreen() {
               <Pressable
                 onPress={() => router.push('/explore')}
                 style={({ pressed }) => [styles.seeAllBtn, pressed && styles.pressed]}>
-                <Text style={styles.seeAllText}>Lihat Semua (248)</Text>
+                <Text style={styles.seeAllText}>{`Lihat Semua (${propertiesTotal})`}</Text>
                 <AppIcon name="chevron-right" size={15} color={Palette.primary[600]} />
               </Pressable>
             </View>

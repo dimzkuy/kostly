@@ -1409,4 +1409,53 @@ func TestPropertyPhotoGalleryManagement(t *testing.T) {
 			t.Fatalf("expected 1 cover image with empty gallery, got %+v", emptyEnv.Data.Images)
 		}
 	})
+
+	t.Run("TENANT listing count reflects exact PUBLISHED total across pagination", func(t *testing.T) {
+		r, repo, _, _, _, _, _, _ := setup(false, 0)
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		repo.stored = []CreatedProperty{
+			{ID: uuid.New(), OwnerID: uuid.New(), Name: "Pub 1", GenderType: "CAMPUR", Address: "Jl. 1", City: "Jakarta", Province: "DKI", Status: "PUBLISHED", CreatedAt: now, UpdatedAt: now},
+			{ID: uuid.New(), OwnerID: uuid.New(), Name: "Draft 1", GenderType: "PUTRA", Address: "Jl. 2", City: "Jakarta", Province: "DKI", Status: "DRAFT", CreatedAt: now, UpdatedAt: now},
+			{ID: uuid.New(), OwnerID: uuid.New(), Name: "Archived 1", GenderType: "PUTRI", Address: "Jl. 3", City: "Jakarta", Province: "DKI", Status: "ARCHIVED", CreatedAt: now, UpdatedAt: now},
+		}
+
+		// Page 1 with limit=1, offset=0: items=1, total=1
+		req1 := httptest.NewRequest(http.MethodGet, "/api/v1/properties?limit=1&offset=0", nil)
+		req1.Header.Set("Authorization", "Bearer tenant-token")
+		rec1 := httptest.NewRecorder()
+		r.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec1.Code)
+		}
+		var env1 struct {
+			Data PropertyListResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec1.Body.Bytes(), &env1); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if env1.Data.Total != 1 || len(env1.Data.Items) != 1 {
+			t.Fatalf("expected total=1 items=1, got total=%d items=%d", env1.Data.Total, len(env1.Data.Items))
+		}
+
+		// Add second PUBLISHED property and verify pagination limit=1 does not inflate total
+		repo.stored = append(repo.stored, CreatedProperty{
+			ID: uuid.New(), OwnerID: uuid.New(), Name: "Pub 2", GenderType: "PUTRI", Address: "Jl. 4", City: "Bandung", Province: "Jabar", Status: "PUBLISHED", CreatedAt: now, UpdatedAt: now,
+		})
+		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/properties?limit=1&offset=1", nil)
+		req2.Header.Set("Authorization", "Bearer tenant-token")
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec2.Code)
+		}
+		var env2 struct {
+			Data PropertyListResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec2.Body.Bytes(), &env2); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if env2.Data.Total != 2 || len(env2.Data.Items) != 1 {
+			t.Fatalf("expected total=2 items=1, got total=%d items=%d", env2.Data.Total, len(env2.Data.Items))
+		}
+	})
 }

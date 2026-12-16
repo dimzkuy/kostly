@@ -47,6 +47,7 @@ export default function JelajahScreen() {
   const {
     user,
     properties,
+    propertiesTotal,
     isPropertiesLoading,
     propertiesError,
     hasMoreProperties,
@@ -224,7 +225,12 @@ export default function JelajahScreen() {
           <View style={styles.resultsBar}>
             <View style={styles.countRow}>
               <Text style={styles.countStrong}>
-                {filteredAndSorted.length} {isOwner ? 'Properti' : 'Kost Pilihan'}
+                {isOwner
+                  ? propertiesTotal
+                  : activeFiltersCount === 0 && !searchQuery.trim()
+                    ? propertiesTotal
+                    : filteredAndSorted.length}{' '}
+                {isOwner ? 'Properti' : 'Kost Pilihan'}
               </Text>
               <Text style={styles.countSub}>
                 {isOwner ? 'terdaftar' : 'ditemukan'}
