@@ -12,13 +12,14 @@ import {
 } from 'react-native';
 import * as Linking from 'expo-linking';
 import { useRouter } from 'expo-router';
+import { sendPasswordResetEmail, type ActionCodeSettings } from 'firebase/auth';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
 import { Palette } from '@/constants/theme';
-import { supabase } from '@/lib/supabase';
+import { firebaseAuth } from '@/lib/firebase';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
@@ -36,27 +37,38 @@ export default function ForgotPasswordScreen() {
     setErrorMsg(null);
     setStatus('loading');
     try {
-      const redirectTo = Linking.createURL('/reset-password', {
-        queryParams: { type: 'recovery' },
-      });
-      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo,
-      });
-      if (error) {
-        setStatus('idle');
-        setErrorMsg(
-          error.message.toLowerCase().includes('rate limit')
-            ? 'Terlalu banyak permintaan. Tunggu beberapa saat sebelum mencoba lagi.'
-            : 'Gagal memproses permintaan pemulihan kata sandi. Coba lagi.'
-        );
-        return;
-      }
+      const redirectTo = Linking.createURL('/reset-password');
+      const actionCodeSettings: ActionCodeSettings | undefined =
+        redirectTo.startsWith('http://') || redirectTo.startsWith('https://')
+          ? { url: redirectTo, handleCodeInApp: false }
+          : undefined;
+
+      await sendPasswordResetEmail(firebaseAuth, cleanEmail, actionCodeSettings);
       setStatus('sent');
       setToastMsg('Jika email terdaftar, tautan pemulihan telah dikirim ke kotak masuk Anda.');
       setTimeout(() => setToastMsg(null), 3500);
-    } catch {
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/user-not-found') {
+        // Do not disclose whether an email is registered.
+        setStatus('sent');
+        setToastMsg('Jika email terdaftar, tautan pemulihan telah dikirim ke kotak masuk Anda.');
+        setTimeout(() => setToastMsg(null), 3500);
+        return;
+      }
       setStatus('idle');
-      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+      if (code === 'auth/invalid-email') {
+        setErrorMsg('Masukkan alamat email yang valid.');
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg('Terlalu banyak permintaan. Tunggu beberapa saat sebelum mencoba lagi.');
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+      } else {
+        setErrorMsg('Gagal memproses permintaan pemulihan kata sandi. Coba lagi.');
+      }
     }
   };
 

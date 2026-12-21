@@ -438,7 +438,7 @@ export default function ProfilSayaScreen() {
                 iconBg={Palette.neutral[100]}
                 iconColor={Palette.neutral[700]}
                 title="Ubah Kata Sandi"
-                onPress={() => router.push('/forgot-password')}
+                onPress={() => router.push(ROUTES.changePassword)}
               />
             </View>
           </View>

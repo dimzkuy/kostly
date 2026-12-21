@@ -9,6 +9,7 @@ export const ROUTES = {
   register: '/register' as Href,
   forgotPassword: '/forgot-password' as Href,
   resetPassword: '/reset-password' as Href,
+  changePassword: '/change-password' as Href,
   verifyEmail: '/verify-email' as Href,
   ownerProperties: '/owner/properties' as Href,
   ownerPropertyNew: '/owner/properties/new' as Href,

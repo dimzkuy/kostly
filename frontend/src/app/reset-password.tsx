@@ -11,7 +11,12 @@ import {
   View,
 } from 'react-native';
 import * as Linking from 'expo-linking';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  confirmPasswordReset,
+  updatePassword,
+  verifyPasswordResetCode,
+} from 'firebase/auth';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
@@ -19,17 +24,40 @@ import { StackHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { handleNativeAuthCallbackUrl } from '@/lib/auth-callback';
-import { supabase } from '@/lib/supabase';
+import { extractFirebaseResetLinkParams } from '@/lib/auth-callback';
+import { firebaseAuth } from '@/lib/firebase';
+
+function getFirebaseAuthErrorCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code)
+    : '';
+}
+
+function mapActionCodeError(code: string): string {
+  switch (code) {
+    case 'auth/expired-action-code':
+      return 'Tautan pemulihan sudah kedaluwarsa. Silakan ajukan tautan reset baru.';
+    case 'auth/invalid-action-code':
+      return 'Tautan pemulihan tidak valid atau sudah pernah digunakan.';
+    case 'auth/user-disabled':
+      return 'Akun ini sedang dinonaktifkan.';
+    case 'auth/user-not-found':
+      return 'Akun tidak ditemukan untuk tautan pemulihan ini.';
+    case 'auth/network-request-failed':
+      return 'Gagal terhubung ke server untuk memverifikasi tautan. Periksa koneksi internet Anda.';
+    default:
+      return 'Tautan pemulihan tidak valid atau sudah kedaluwarsa.';
+  }
+}
 
 export default function ResetPasswordScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ oobCode?: string; mode?: string }>();
   const incomingUrl = Linking.useURL();
   const {
     firebaseUser,
     isAuthLoading,
     isPasswordRecovery,
-    activatePasswordRecovery,
     clearPasswordRecovery,
     logout,
   } = useApp();
@@ -38,48 +66,82 @@ export default function ResetPasswordScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [processingLink, setProcessingLink] = useState(false);
-  const [linkError, setLinkError] = useState<string | null>(null);
+  const [codeVerification, setCodeVerification] = useState<{
+    code: string;
+    verified: boolean;
+    error: string | null;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const webUrl = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.href : null;
+  const parsedFromUrl = extractFirebaseResetLinkParams(incomingUrl ?? webUrl);
+  const rawOobCode =
+    (typeof params.oobCode === 'string' && params.oobCode.trim()) ||
+    parsedFromUrl.oobCode ||
+    null;
+  const rawMode =
+    (typeof params.mode === 'string' && params.mode.trim()) ||
+    parsedFromUrl.mode ||
+    null;
+
+  const preCheckError =
+    parsedFromUrl.error ??
+    (rawMode && rawMode !== 'resetPassword'
+      ? 'Tautan ini bukan tautan pemulihan kata sandi.'
+      : null);
+
   useEffect(() => {
-    if (Platform.OS === 'web' || !incomingUrl) return;
+    if (preCheckError || !rawOobCode) {
+      return;
+    }
+
     let active = true;
-    const timerId = setTimeout(() => {
-      if (!active) return;
-      setProcessingLink(true);
-      setLinkError(null);
-      void handleNativeAuthCallbackUrl(incomingUrl)
-        .then(async (res) => {
-          if (!active) return;
-          if (res.error) {
-            await clearPasswordRecovery();
-            if (active) setLinkError(res.error);
-            return;
-          }
-          if (res.handled && res.isRecovery) {
-            await activatePasswordRecovery();
-          }
-        })
-        .finally(() => {
-          if (active) setProcessingLink(false);
+    void verifyPasswordResetCode(firebaseAuth, rawOobCode)
+      .then(() => {
+        if (!active) return;
+        setCodeVerification({ code: rawOobCode, verified: true, error: null });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCodeVerification({
+          code: rawOobCode,
+          verified: false,
+          error: mapActionCodeError(getFirebaseAuthErrorCode(err)),
         });
-    }, 0);
+      });
+
     return () => {
       active = false;
-      clearTimeout(timerId);
     };
-  }, [incomingUrl, activatePasswordRecovery, clearPasswordRecovery]);
+  }, [rawOobCode, preCheckError]);
+
+  const verifyingCode = Boolean(
+    !preCheckError && rawOobCode && codeVerification?.code !== rawOobCode
+  );
+  const verifiedCode =
+    !preCheckError &&
+    rawOobCode &&
+    codeVerification?.code === rawOobCode &&
+    codeVerification.verified
+      ? rawOobCode
+      : null;
+  const linkError =
+    preCheckError ??
+    (rawOobCode && codeVerification?.code === rawOobCode ? codeVerification.error : null);
 
   const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
   const passwordsMismatch = confirmPassword.length > 0 && password !== confirmPassword;
-  const canResetPassword = isPasswordRecovery && Boolean(firebaseUser);
+  const canResetViaCode = Boolean(verifiedCode) && !linkError;
+  const canResetViaSession = isPasswordRecovery && Boolean(firebaseUser);
+  const canResetPassword = canResetViaCode || canResetViaSession;
 
   const handleCancelRecovery = async (target: typeof ROUTES.login | typeof ROUTES.forgotPassword) => {
     await clearPasswordRecovery();
-    await logout();
+    if (firebaseUser) {
+      await logout();
+    }
     router.replace(target);
   };
 
@@ -101,28 +163,38 @@ export default function ResetPasswordScreen() {
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password });
-      if (error) {
-        const msg = error.message.toLowerCase();
-        if (msg.includes('same password')) {
-          setErrorMsg('Kata sandi baru harus berbeda dari kata sandi sebelumnya.');
-          return;
-        }
-        if (msg.includes('session') || msg.includes('expired') || msg.includes('jwt')) {
-          await clearPasswordRecovery();
-          setLinkError('Sesi pemulihan sudah kedaluwarsa. Silakan ajukan tautan reset baru.');
-          return;
-        }
-        setErrorMsg('Gagal memperbarui kata sandi. Tautan pemulihan mungkin sudah kedaluwarsa.');
-        return;
+      if (canResetViaCode && verifiedCode) {
+        await confirmPasswordReset(firebaseAuth, verifiedCode, password);
+      } else if (firebaseUser) {
+        await updatePassword(firebaseUser, password);
       }
 
       setCompleted(true);
       await clearPasswordRecovery();
-      await logout();
+      if (firebaseUser) {
+        await logout();
+      }
       router.replace(ROUTES.login);
-    } catch {
-      setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+    } catch (err) {
+      const code = getFirebaseAuthErrorCode(err);
+      if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+        if (rawOobCode) {
+          setCodeVerification({
+            code: rawOobCode,
+            verified: false,
+            error: mapActionCodeError(code),
+          });
+        }
+      } else if (code === 'auth/weak-password') {
+        setErrorMsg('Kata sandi terlalu lemah. Gunakan kombinasi minimal 8 karakter yang lebih kuat.');
+      } else if (code === 'auth/requires-recent-login') {
+        await clearPasswordRecovery();
+        setErrorMsg('Demi keamanan, silakan masuk ulang terlebih dahulu sebelum mengubah kata sandi.');
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+      } else {
+        setErrorMsg('Gagal memperbarui kata sandi. Tautan pemulihan mungkin sudah kedaluwarsa.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -151,7 +223,7 @@ export default function ResetPasswordScreen() {
               </Text>
             </View>
 
-            {isAuthLoading || processingLink ? (
+            {isAuthLoading || verifyingCode ? (
               <View style={styles.stateCard}>
                 <ActivityIndicator size="small" color={Palette.primary[600]} />
                 <Text style={styles.stateText}>Memverifikasi tautan pemulihan...</Text>

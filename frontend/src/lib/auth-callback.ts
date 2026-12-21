@@ -1,15 +1,8 @@
-import { Platform } from 'react-native';
-
-import { supabase } from '@/lib/supabase';
-
-export interface AuthCallbackResult {
-  handled: boolean;
-  isRecovery: boolean;
+export interface FirebaseResetLinkParams {
+  oobCode: string | null;
+  mode: string | null;
   error?: string;
 }
-
-const processedCallbacks = new Map<string, AuthCallbackResult>();
-const inFlightCallbacks = new Map<string, Promise<AuthCallbackResult>>();
 
 function parseUrlParams(rawUrl: string): URLSearchParams {
   const merged = new URLSearchParams();
@@ -30,94 +23,46 @@ function parseUrlParams(rawUrl: string): URLSearchParams {
   return merged;
 }
 
+/**
+ * Returns true if the URL carries Firebase password reset action parameters
+ * (`oobCode` with optional `mode=resetPassword`) or an explicit auth error.
+ */
 export function hasAuthCallbackParams(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   const params = parseUrlParams(rawUrl);
-  return Boolean(
-    params.get('code') ||
-      (params.get('access_token') && params.get('refresh_token')) ||
-      params.get('error') ||
-      params.get('error_description')
-  );
+  const oobCode = params.get('oobCode')?.trim();
+  const mode = params.get('mode')?.trim();
+  if (oobCode && (!mode || mode === 'resetPassword')) {
+    return true;
+  }
+  return Boolean(params.get('error') || params.get('error_description'));
 }
 
-/**
- * Processes Supabase Auth callback parameters (PKCE `code` or implicit
- * `access_token` + `refresh_token`) from a deep link URL on native platforms.
- * Deduplicates repeated calls for the same URL so single-use PKCE codes are
- * exchanged at most once.
- */
-export async function handleNativeAuthCallbackUrl(
+export function extractFirebaseResetLinkParams(
   rawUrl: string | null | undefined
-): Promise<AuthCallbackResult> {
-  if (Platform.OS === 'web' || !rawUrl) {
-    return { handled: false, isRecovery: false };
+): FirebaseResetLinkParams {
+  if (!rawUrl) {
+    return { oobCode: null, mode: null };
+  }
+  const params = parseUrlParams(rawUrl);
+  const errorDesc = params.get('error_description') ?? params.get('error');
+  if (errorDesc) {
+    return {
+      oobCode: null,
+      mode: params.get('mode')?.trim() ?? null,
+      error: 'Tautan tidak valid atau sudah kedaluwarsa.',
+    };
   }
 
-  const cached = processedCallbacks.get(rawUrl);
-  if (cached) {
-    return cached;
+  const mode = params.get('mode')?.trim() ?? null;
+  const oobCode = params.get('oobCode')?.trim() || null;
+  if (mode && mode !== 'resetPassword') {
+    return {
+      oobCode: null,
+      mode,
+      error: 'Tautan ini bukan tautan pemulihan kata sandi.',
+    };
   }
 
-  const pending = inFlightCallbacks.get(rawUrl);
-  if (pending) {
-    return pending;
-  }
-
-  const task = (async (): Promise<AuthCallbackResult> => {
-    const params = parseUrlParams(rawUrl);
-    const isRecovery = params.get('type') === 'recovery';
-
-    const errorDesc = params.get('error_description') ?? params.get('error');
-    if (errorDesc) {
-      const res: AuthCallbackResult = {
-        handled: true,
-        isRecovery: false,
-        error: 'Tautan tidak valid atau sudah kedaluwarsa.',
-      };
-      processedCallbacks.set(rawUrl, res);
-      return res;
-    }
-
-    const code = params.get('code');
-    if (code) {
-      const { error } = await supabase.auth.exchangeCodeForSession(code);
-      const res: AuthCallbackResult = error
-        ? {
-            handled: true,
-            isRecovery: false,
-            error: 'Tautan tidak valid atau sudah kedaluwarsa.',
-          }
-        : { handled: true, isRecovery };
-      processedCallbacks.set(rawUrl, res);
-      return res;
-    }
-
-    const accessToken = params.get('access_token');
-    const refreshToken = params.get('refresh_token');
-    if (accessToken && refreshToken) {
-      const { error } = await supabase.auth.setSession({
-        access_token: accessToken,
-        refresh_token: refreshToken,
-      });
-      const res: AuthCallbackResult = error
-        ? {
-            handled: true,
-            isRecovery: false,
-            error: 'Tautan tidak valid atau sudah kedaluwarsa.',
-          }
-        : { handled: true, isRecovery };
-      processedCallbacks.set(rawUrl, res);
-      return res;
-    }
-
-    return { handled: false, isRecovery: false };
-  })();
-
-  inFlightCallbacks.set(rawUrl, task);
-  try {
-    return await task;
-  } finally {
-    inFlightCallbacks.delete(rawUrl);
-  }
+  return { oobCode, mode };
 }
