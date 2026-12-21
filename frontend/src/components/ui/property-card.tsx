@@ -4,7 +4,7 @@ import { Image } from 'expo-image';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { Palette } from '@/constants/theme';
-import { formatIDR } from '@/data/mock-data';
+import { formatIDR } from '@/lib/format';
 import { useResponsive } from '@/hooks/use-responsive';
 import type { PropertyItem } from '@/types/kostly';
 import { GenderBadge, VerifiedBadge } from './status-badge';

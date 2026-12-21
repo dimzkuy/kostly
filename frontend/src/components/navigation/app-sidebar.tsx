@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { usePathname, useRouter, type Href } from 'expo-router';
@@ -22,6 +22,9 @@ export function AppSidebar() {
   const pathname = usePathname();
   const { isTablet } = useResponsive();
   const { user, isAuthenticated } = useApp();
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const activeAvatarUrl =
+    user.avatarUrl && failedAvatarUrl !== user.avatarUrl ? user.avatarUrl : null;
 
   const navItems: NavEntry[] = [
     {
@@ -94,26 +97,39 @@ export function AppSidebar() {
         })}
       </View>
 
-      <View style={styles.section}>
-        <Text style={styles.sectionLabel}>AKSI CEPAT</Text>
-        <Pressable
-          onPress={() => router.push('/owner/properties/new')}
-          style={({ pressed }) => [styles.actionItem, pressed && styles.pressed]}>
-          <AppIcon name="add-business" size={19} color={Palette.primary[600]} />
-          <Text style={styles.actionText}>Tambah Properti Kost</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => router.push(ROUTES.ownerProperties)}
-          style={({ pressed }) => [styles.navItem, pressed && styles.pressed]}>
-          <AppIcon name="business-outline" size={19} color={Palette.neutral[600]} />
-          <Text style={styles.navText}>Daftar Properti Owner</Text>
-        </Pressable>
-      </View>
+      {user.role === 'OWNER' && (
+        <View style={styles.section}>
+          <Text style={styles.sectionLabel}>AKSI CEPAT</Text>
+          <Pressable
+            onPress={() => router.push('/owner/properties/new')}
+            style={({ pressed }) => [styles.actionItem, pressed && styles.pressed]}>
+            <AppIcon name="add-business" size={19} color={Palette.primary[600]} />
+            <Text style={styles.actionText}>Tambah Properti Kost</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push(ROUTES.ownerProperties)}
+            style={({ pressed }) => [styles.navItem, pressed && styles.pressed]}>
+            <AppIcon name="business-outline" size={19} color={Palette.neutral[600]} />
+            <Text style={styles.navText}>Daftar Properti Owner</Text>
+          </Pressable>
+        </View>
+      )}
 
       <View style={styles.footer}>
         <View style={styles.userCard}>
           <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{user.initials}</Text>
+            {activeAvatarUrl ? (
+              <Image
+                key={activeAvatarUrl}
+                source={{ uri: activeAvatarUrl }}
+                style={styles.avatarImage}
+                contentFit="cover"
+                cachePolicy="none"
+                onError={() => setFailedAvatarUrl(activeAvatarUrl)}
+              />
+            ) : (
+              <Text style={styles.avatarText}>{user.initials}</Text>
+            )}
           </View>
           <View style={styles.userMeta}>
             <Text style={styles.userName} numberOfLines={1}>
@@ -129,18 +145,20 @@ export function AppSidebar() {
           </View>
         </View>
 
-        <View style={styles.authLinks}>
-          <Pressable
-            onPress={() => router.push('/login')}
-            style={({ pressed }) => [styles.authBtn, pressed && styles.pressed]}>
-            <Text style={styles.authBtnText}>Masuk</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => router.push('/register')}
-            style={({ pressed }) => [styles.authBtnOutline, pressed && styles.pressed]}>
-            <Text style={styles.authBtnOutlineText}>Daftar</Text>
-          </Pressable>
-        </View>
+        {!isAuthenticated && (
+          <View style={styles.authLinks}>
+            <Pressable
+              onPress={() => router.push('/login')}
+              style={({ pressed }) => [styles.authBtn, pressed && styles.pressed]}>
+              <Text style={styles.authBtnText}>Masuk</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => router.push('/register')}
+              style={({ pressed }) => [styles.authBtnOutline, pressed && styles.pressed]}>
+              <Text style={styles.authBtnOutlineText}>Daftar</Text>
+            </Pressable>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -258,6 +276,11 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.primary[100],
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
   },
   avatarText: {
     fontSize: 12,

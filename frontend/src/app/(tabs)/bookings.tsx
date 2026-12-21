@@ -10,7 +10,7 @@ import { TabHeader } from '@/components/ui/screen-header';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { formatIDR } from '@/data/mock-data';
+import { formatIDR } from '@/lib/format';
 import { ApiError } from '@/lib/api';
 import type { BookingItem, BookingStatus } from '@/types/kostly';
 

@@ -93,27 +93,12 @@ export function TabHeader({ title }: TabHeaderProps) {
                 <AppIcon name="close" size={20} color={Palette.neutral[500]} />
               </Pressable>
             </View>
-            <View style={styles.notifItem}>
-              <View style={[styles.notifIcon, { backgroundColor: Palette.semantic.success50 }]}>
-                <AppIcon name="check-circle" size={18} color={Palette.semantic.success600} />
-              </View>
-              <View style={styles.notifTextWrap}>
-                <Text style={styles.notifItemTitle}>Booking Disetujui</Text>
-                <Text style={styles.notifItemBody}>
-                  Kost Senopati Living Suites menyetujui pengajuan kamar Tipe Deluxe Queen.
-                </Text>
-              </View>
-            </View>
-            <View style={styles.notifItem}>
-              <View style={[styles.notifIcon, { backgroundColor: Palette.primary[50] }]}>
-                <AppIcon name="clock" size={18} color={Palette.primary[600]} />
-              </View>
-              <View style={styles.notifTextWrap}>
-                <Text style={styles.notifItemTitle}>Pengingat Konfirmasi</Text>
-                <Text style={styles.notifItemBody}>
-                  Pengajuan booking pending otomatis kedaluwarsa dalam 72 jam jika belum diproses pemilik.
-                </Text>
-              </View>
+            <View style={styles.notifEmpty}>
+              <AppIcon name="notifications-outline" size={28} color={Palette.neutral[400]} />
+              <Text style={styles.notifEmptyTitle}>Belum ada notifikasi baru</Text>
+              <Text style={styles.notifEmptyBody}>
+                Pembaruan status booking dan pengingat penting akan muncul di sini.
+              </Text>
             </View>
           </Pressable>
         </Pressable>
@@ -342,6 +327,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  notifEmpty: {
+    alignItems: 'center',
+    paddingVertical: 18,
+    paddingHorizontal: 12,
+    gap: 6,
+  },
+  notifEmptyTitle: {
+    fontSize: 14,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.neutral[800],
+  },
+  notifEmptyBody: {
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[500],
+    textAlign: 'center',
   },
   notifTitle: {
     fontSize: 16,

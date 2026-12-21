@@ -19,7 +19,7 @@ import { StackHeader } from '@/components/ui/screen-header';
 import { GenderBadge, StatusBadge, VerifiedBadge } from '@/components/ui/status-badge';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { formatIDR } from '@/data/mock-data';
+import { formatIDR } from '@/lib/format';
 import { useResponsive } from '@/hooks/use-responsive';
 import {
   ApiError,

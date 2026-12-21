@@ -115,11 +115,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isPropertiesLoading, setIsPropertiesLoading] = useState<boolean>(false);
   const [propertiesError, setPropertiesError] = useState<string | null>(null);
   const [propertiesTotal, setPropertiesTotal] = useState<number>(0);
-  const [wishlistIds, setWishlistIds] = useState<string[]>(['prop-senopati-01', 'prop-kebayoran-02']);
+  const [wishlistIds, setWishlistIds] = useState<string[]>([]);
   const [bookings, setBookings] = useState<BookingItem[]>([]);
   const [isBookingsLoading, setIsBookingsLoading] = useState<boolean>(false);
   const [bookingsError, setBookingsError] = useState<string | null>(null);
-  const [unreadNotifications, setUnreadNotifications] = useState(2);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
 
   const profileRequestIdRef = useRef(0);
   const authSeqRef = useRef(0);

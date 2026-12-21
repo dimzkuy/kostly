@@ -22,7 +22,7 @@ import { StackHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { CITY_OPTIONS } from '@/data/mock-data';
+import { CITY_OPTIONS } from '@/constants/locations';
 import { useFacilities } from '@/hooks/use-facilities';
 import {
   ApiError,

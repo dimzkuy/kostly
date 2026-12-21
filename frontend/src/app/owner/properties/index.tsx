@@ -10,7 +10,7 @@ import { StatusBadge } from '@/components/ui/status-badge';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
-import { formatIDR } from '@/data/mock-data';
+import { formatIDR } from '@/lib/format';
 
 export default function OwnerPropertiesScreen() {
   const router = useRouter();

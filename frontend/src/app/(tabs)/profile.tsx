@@ -387,39 +387,41 @@ export default function ProfilSayaScreen() {
             </View>
           </View>
 
-          {/* Group 2: Mode Pengguna (Preview Switcher) */}
-          <View style={styles.groupSection}>
-            <Pressable
-              onPress={() => {
-                const nextRole = user.role === 'TENANT' ? 'OWNER' : 'TENANT';
-                switchDemoRole(nextRole);
-                showToast(
-                  nextRole === 'OWNER'
-                    ? 'Mode pratinjau beralih ke Pemilik Kost.'
-                    : 'Mode pratinjau beralih ke Pencari Kost.'
-                );
-              }}
-              style={({ pressed }) => [styles.switchBanner, pressed && styles.pressed]}>
-              <View style={styles.switchLeft}>
-                <View style={[styles.rowIconBox, { backgroundColor: Palette.primary[50] }]}>
-                  <AppIcon name="swap-horiz" size={20} color={Palette.primary[600]} />
+          {/* Group 2: Mode Pengguna (Preview Switcher, unauthenticated demo only) */}
+          {!isAuthenticated && (
+            <View style={styles.groupSection}>
+              <Pressable
+                onPress={() => {
+                  const nextRole = user.role === 'TENANT' ? 'OWNER' : 'TENANT';
+                  switchDemoRole(nextRole);
+                  showToast(
+                    nextRole === 'OWNER'
+                      ? 'Mode pratinjau beralih ke Pemilik Kost.'
+                      : 'Mode pratinjau beralih ke Pencari Kost.'
+                  );
+                }}
+                style={({ pressed }) => [styles.switchBanner, pressed && styles.pressed]}>
+                <View style={styles.switchLeft}>
+                  <View style={[styles.rowIconBox, { backgroundColor: Palette.primary[50] }]}>
+                    <AppIcon name="swap-horiz" size={20} color={Palette.primary[600]} />
+                  </View>
+                  <View style={styles.rowTextWrap}>
+                    <Text style={styles.rowTitle}>
+                      {user.role === 'TENANT'
+                        ? 'Beralih ke Akun Pemilik Kost'
+                        : 'Beralih ke Akun Pencari Kost'}
+                    </Text>
+                    <Text style={styles.rowSub}>
+                      {user.role === 'TENANT'
+                        ? 'Kelola dan sewakan properti Anda'
+                        : 'Cari dan ajukan sewa kamar kost'}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>
-                    {user.role === 'TENANT'
-                      ? 'Beralih ke Akun Pemilik Kost'
-                      : 'Beralih ke Akun Pencari Kost'}
-                  </Text>
-                  <Text style={styles.rowSub}>
-                    {user.role === 'TENANT'
-                      ? 'Kelola dan sewakan properti Anda'
-                      : 'Cari dan ajukan sewa kamar kost'}
-                  </Text>
-                </View>
-              </View>
-              <AppIcon name="chevron-right" size={20} color={Palette.neutral[400]} />
-            </Pressable>
-          </View>
+                <AppIcon name="chevron-right" size={20} color={Palette.neutral[400]} />
+              </Pressable>
+            </View>
+          )}
 
           {/* Group 3: Akun & Keamanan */}
           <View style={styles.groupSection}>
