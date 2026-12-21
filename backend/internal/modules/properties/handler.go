@@ -314,6 +314,43 @@ func (h *Handler) GetByID(c *gin.Context) {
 	response.Success(c, http.StatusOK, prop)
 }
 
+// DeleteOwner handles DELETE /api/v1/owner/properties/:id and enforces ownership & booking history rules.
+func (h *Handler) DeleteOwner(c *gin.Context) {
+	authUser, ok := middleware.GetAuthUser(c)
+	if !ok {
+		response.Error(c, http.StatusUnauthorized, "AUTH_REQUIRED", "Authentication required.")
+		return
+	}
+
+	propID, ok := parseUUIDParam(c, "id")
+	if !ok {
+		return
+	}
+
+	if err := h.service.DeleteOwnerProperty(c.Request.Context(), authUser, propID); err != nil {
+		if errors.Is(err, ErrPropertyNotFound) {
+			response.Error(c, http.StatusNotFound, "PROPERTY_NOT_FOUND", "Property not found.")
+			return
+		}
+		if errors.Is(err, ErrPropertyHasBookingHistory) {
+			response.Error(c, http.StatusConflict, "PROPERTY_HAS_BOOKING_HISTORY", "Properti tidak dapat dihapus karena memiliki booking aktif atau riwayat booking.")
+			return
+		}
+		if errors.Is(err, ErrPropertyHasReports) {
+			response.Error(c, http.StatusConflict, "PROPERTY_HAS_REPORTS", "Properti tidak dapat dihapus karena memiliki riwayat laporan.")
+			return
+		}
+		logInternalPropertiesError("delete_owner_property", err)
+		response.InternalError(c)
+		return
+	}
+
+	response.Success(c, http.StatusOK, gin.H{
+		"deleted": true,
+		"id":      propID.String(),
+	})
+}
+
 func parsePaginationQuery(c *gin.Context) (int, int, error) {
 	limit := defaultListLimit
 	offset := 0

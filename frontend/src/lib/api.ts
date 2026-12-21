@@ -89,6 +89,8 @@ export interface CreateOwnerPropertyInput {
   address: string;
   city: string;
   province: string;
+  latitude?: number | null;
+  longitude?: number | null;
   status: Extract<PropertyStatus, 'DRAFT' | 'PUBLISHED'>;
   facility_ids: string[];
   rooms: CreatePropertyRoomPayload[];
@@ -380,6 +382,8 @@ export async function createOwnerProperty(
       address: input.address,
       city: input.city,
       province: input.province,
+      latitude: input.latitude ?? null,
+      longitude: input.longitude ?? null,
       status: input.status,
       facility_ids: input.facility_ids,
       rooms: input.rooms,
@@ -484,6 +488,8 @@ export interface UpdateOwnerPropertyInput {
   address: string;
   city: string;
   province: string;
+  latitude?: number | null;
+  longitude?: number | null;
   status?: PropertyStatus;
   facility_ids: string[];
   remove_image_ids?: string[];
@@ -504,6 +510,8 @@ export async function updateOwnerProperty(
     address: input.address,
     city: input.city,
     province: input.province,
+    latitude: input.latitude ?? null,
+    longitude: input.longitude ?? null,
     status: input.status,
     facility_ids: input.facility_ids,
     remove_image_ids: input.remove_image_ids,
@@ -542,6 +550,20 @@ export async function updateOwnerProperty(
   });
 }
 
+export async function deleteOwnerProperty(
+  id: string,
+  signal?: AbortSignal
+): Promise<{ deleted: boolean; id: string }> {
+  return apiRequest<{ deleted: boolean; id: string }>(
+    `/owner/properties/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      signal,
+      requiresAuth: true,
+    }
+  );
+}
+
 export function mapBackendPropertyToItem(
   prop: BackendPropertyResponse,
   genderType: KostGenderType = 'CAMPUR'
@@ -564,6 +586,8 @@ export function mapBackendPropertyToItem(
     address: prop.address,
     city: prop.city,
     province: prop.province,
+    latitude: typeof prop.latitude === 'number' ? prop.latitude : null,
+    longitude: typeof prop.longitude === 'number' ? prop.longitude : null,
     genderType: prop.gender_type ?? genderType,
     status: prop.status,
     verified: false,

@@ -222,6 +222,7 @@ func TestPropertiesRoutesRegisteredWithExpectedMethods(t *testing.T) {
 		"GET /api/v1/owner/properties/:id",
 		"POST /api/v1/owner/properties",
 		"PATCH /api/v1/owner/properties/:id",
+		"DELETE /api/v1/owner/properties/:id",
 		"GET /api/v1/properties",
 		"GET /api/v1/properties/:id",
 		"POST /api/v1/bookings",

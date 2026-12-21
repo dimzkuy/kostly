@@ -18,6 +18,12 @@ var ErrInvalidFacilityIDs = errors.New("one or more facility_ids do not exist")
 // ErrPropertyNotFound indicates the requested property does not exist or is not accessible to the caller.
 var ErrPropertyNotFound = errors.New("property not found")
 
+// ErrPropertyHasBookingHistory indicates the property has active or historical bookings and cannot be deleted.
+var ErrPropertyHasBookingHistory = errors.New("property has booking history and cannot be deleted")
+
+// ErrPropertyHasReports indicates the property is referenced by property reports and cannot be deleted.
+var ErrPropertyHasReports = errors.New("property has reports and cannot be deleted")
+
 // ListPropertiesParams defines pagination parameters for property list queries.
 type ListPropertiesParams struct {
 	Limit  int
@@ -40,6 +46,8 @@ type NewPropertyParams struct {
 	Address     string
 	City        string
 	Province    string
+	Latitude    *float64
+	Longitude   *float64
 	Status      string
 	FacilityIDs []uuid.UUID
 	Images      []NewImageParams
@@ -74,6 +82,8 @@ type CreatedProperty struct {
 	Address           string
 	City              string
 	Province          string
+	Latitude          *float64
+	Longitude         *float64
 	Status            string
 	HasBookingHistory bool
 	FacilityNames     []string
@@ -114,6 +124,8 @@ type UpdatePropertyParams struct {
 	Address        string
 	City           string
 	Province       string
+	Latitude       *float64
+	Longitude      *float64
 	Status         *string
 	FacilityIDs    []uuid.UUID
 	CoverImage     *NewImageParams
@@ -135,6 +147,7 @@ type Repository interface {
 	ListPublishedProperties(ctx context.Context, params ListPropertiesParams) (*ListPropertiesResult, error)
 	GetOwnerPropertyByID(ctx context.Context, propertyID uuid.UUID, ownerID uuid.UUID) (*CreatedProperty, error)
 	GetPublishedPropertyByID(ctx context.Context, propertyID uuid.UUID) (*CreatedProperty, error)
+	DeleteOwnerProperty(ctx context.Context, propertyID uuid.UUID, ownerID uuid.UUID) ([]string, error)
 }
 
 type postgresRepository struct {
@@ -168,9 +181,9 @@ func (r *postgresRepository) CreatePropertyWithRooms(ctx context.Context, params
 	}
 
 	const insertPropertyQuery = `
-		INSERT INTO public.properties (id, owner_id, name, gender_type, description, address, city, province, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING id, owner_id, name, gender_type, description, address, city, province, status, has_booking_history, created_at, updated_at
+		INSERT INTO public.properties (id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status, has_booking_history, created_at, updated_at
 	`
 	var created CreatedProperty
 	err = tx.QueryRow(
@@ -184,6 +197,8 @@ func (r *postgresRepository) CreatePropertyWithRooms(ctx context.Context, params
 		params.Address,
 		params.City,
 		params.Province,
+		params.Latitude,
+		params.Longitude,
 		params.Status,
 	).Scan(
 		&created.ID,
@@ -194,6 +209,8 @@ func (r *postgresRepository) CreatePropertyWithRooms(ctx context.Context, params
 		&created.Address,
 		&created.City,
 		&created.Province,
+		&created.Latitude,
+		&created.Longitude,
 		&created.Status,
 		&created.HasBookingHistory,
 		&created.CreatedAt,
@@ -318,10 +335,12 @@ func (r *postgresRepository) UpdateOwnerProperty(ctx context.Context, params Upd
 			address = $6,
 			city = $7,
 			province = $8,
-			status = COALESCE($9, status),
+			latitude = $9,
+			longitude = $10,
+			status = COALESCE($11, status),
 			updated_at = now()
 		WHERE id = $1 AND owner_id = $2
-		RETURNING id, owner_id, name, gender_type, description, address, city, province, status, has_booking_history, created_at, updated_at
+		RETURNING id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status, has_booking_history, created_at, updated_at
 	`
 	var updated CreatedProperty
 	err = tx.QueryRow(
@@ -335,6 +354,8 @@ func (r *postgresRepository) UpdateOwnerProperty(ctx context.Context, params Upd
 		params.Address,
 		params.City,
 		params.Province,
+		params.Latitude,
+		params.Longitude,
 		params.Status,
 	).Scan(
 		&updated.ID,
@@ -345,6 +366,8 @@ func (r *postgresRepository) UpdateOwnerProperty(ctx context.Context, params Upd
 		&updated.Address,
 		&updated.City,
 		&updated.Province,
+		&updated.Latitude,
+		&updated.Longitude,
 		&updated.Status,
 		&updated.HasBookingHistory,
 		&updated.CreatedAt,
@@ -542,7 +565,7 @@ func validateAndFetchFacilityNames(ctx context.Context, tx pgx.Tx, ids []uuid.UU
 func (r *postgresRepository) ListOwnerProperties(ctx context.Context, ownerID uuid.UUID, params ListPropertiesParams) (*ListPropertiesResult, error) {
 	const countQuery = `SELECT COUNT(*) FROM public.properties WHERE owner_id = $1`
 	const listQuery = `
-		SELECT id, owner_id, name, gender_type, description, address, city, province, status, has_booking_history, created_at, updated_at
+		SELECT id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status, has_booking_history, created_at, updated_at
 		FROM public.properties
 		WHERE owner_id = $1
 		ORDER BY created_at DESC
@@ -554,7 +577,7 @@ func (r *postgresRepository) ListOwnerProperties(ctx context.Context, ownerID uu
 func (r *postgresRepository) ListPublishedProperties(ctx context.Context, params ListPropertiesParams) (*ListPropertiesResult, error) {
 	const countQuery = `SELECT COUNT(*) FROM public.properties WHERE status = 'PUBLISHED'`
 	const listQuery = `
-		SELECT id, owner_id, name, gender_type, description, address, city, province, status, has_booking_history, created_at, updated_at
+		SELECT id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status, has_booking_history, created_at, updated_at
 		FROM public.properties
 		WHERE status = 'PUBLISHED'
 		ORDER BY created_at DESC
@@ -565,7 +588,7 @@ func (r *postgresRepository) ListPublishedProperties(ctx context.Context, params
 
 func (r *postgresRepository) GetOwnerPropertyByID(ctx context.Context, propertyID uuid.UUID, ownerID uuid.UUID) (*CreatedProperty, error) {
 	const query = `
-		SELECT id, owner_id, name, gender_type, description, address, city, province, status, has_booking_history, created_at, updated_at
+		SELECT id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status, has_booking_history, created_at, updated_at
 		FROM public.properties
 		WHERE id = $1 AND owner_id = $2
 	`
@@ -574,7 +597,7 @@ func (r *postgresRepository) GetOwnerPropertyByID(ctx context.Context, propertyI
 
 func (r *postgresRepository) GetPublishedPropertyByID(ctx context.Context, propertyID uuid.UUID) (*CreatedProperty, error) {
 	const query = `
-		SELECT id, owner_id, name, gender_type, description, address, city, province, status, has_booking_history, created_at, updated_at
+		SELECT id, owner_id, name, gender_type, description, address, city, province, latitude, longitude, status, has_booking_history, created_at, updated_at
 		FROM public.properties
 		WHERE id = $1 AND status = 'PUBLISHED'
 	`
@@ -599,6 +622,8 @@ func (r *postgresRepository) getPropertyWithQuery(ctx context.Context, query str
 		&p.Address,
 		&p.City,
 		&p.Province,
+		&p.Latitude,
+		&p.Longitude,
 		&p.Status,
 		&p.HasBookingHistory,
 		&p.CreatedAt,
@@ -655,6 +680,8 @@ func (r *postgresRepository) listPropertiesWithQuery(
 			&p.Address,
 			&p.City,
 			&p.Province,
+			&p.Latitude,
+			&p.Longitude,
 			&p.Status,
 			&p.HasBookingHistory,
 			&p.CreatedAt,
@@ -824,6 +851,131 @@ func (r *postgresRepository) hydrateProperties(ctx context.Context, items []Crea
 	}
 
 	return nil
+}
+
+func (r *postgresRepository) DeleteOwnerProperty(ctx context.Context, propertyID uuid.UUID, ownerID uuid.UUID) ([]string, error) {
+	if r.pool == nil {
+		return nil, errors.New("database pool is not initialized")
+	}
+
+	txCtx, cancel := context.WithTimeout(ctx, dbQueryTimeout)
+	defer cancel()
+
+	tx, err := r.pool.Begin(txCtx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(txCtx)
+	}()
+
+	var hasBookingHistory bool
+	const lockQuery = `
+		SELECT has_booking_history
+		FROM public.properties
+		WHERE id = $1 AND owner_id = $2
+		FOR UPDATE
+	`
+	if err := tx.QueryRow(txCtx, lockQuery, propertyID, ownerID).Scan(&hasBookingHistory); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrPropertyNotFound
+		}
+		return nil, err
+	}
+
+	if hasBookingHistory {
+		return nil, ErrPropertyHasBookingHistory
+	}
+
+	var hasBookings bool
+	const bookingCheckQuery = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM public.bookings b
+			JOIN public.rooms r ON r.id = b.room_id
+			WHERE r.property_id = $1
+		)
+	`
+	if err := tx.QueryRow(txCtx, bookingCheckQuery, propertyID).Scan(&hasBookings); err != nil {
+		return nil, err
+	}
+	if hasBookings {
+		return nil, ErrPropertyHasBookingHistory
+	}
+
+	var hasReports bool
+	const reportCheckQuery = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM public.property_reports
+			WHERE property_id = $1
+		)
+	`
+	if err := tx.QueryRow(txCtx, reportCheckQuery, propertyID).Scan(&hasReports); err != nil {
+		return nil, err
+	}
+	if hasReports {
+		return nil, ErrPropertyHasReports
+	}
+
+	candidates := make([]string, 0)
+	const collectImagesQuery = `
+		SELECT storage_path FROM public.property_images WHERE property_id = $1
+		UNION
+		SELECT ri.storage_path
+		FROM public.room_images ri
+		JOIN public.rooms r ON r.id = ri.room_id
+		WHERE r.property_id = $1
+	`
+	imgRows, err := tx.Query(txCtx, collectImagesQuery, propertyID)
+	if err != nil {
+		return nil, err
+	}
+	for imgRows.Next() {
+		var p string
+		if scanErr := imgRows.Scan(&p); scanErr != nil {
+			imgRows.Close()
+			return nil, scanErr
+		}
+		candidates = append(candidates, p)
+	}
+	if rowsErr := imgRows.Err(); rowsErr != nil {
+		imgRows.Close()
+		return nil, rowsErr
+	}
+	imgRows.Close()
+
+	tag, err := tx.Exec(txCtx, `DELETE FROM public.properties WHERE id = $1 AND owner_id = $2`, propertyID, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrPropertyNotFound
+	}
+
+	obsoleteKeys := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		var refCount int
+		if err := tx.QueryRow(
+			txCtx,
+			`SELECT (
+				(SELECT COUNT(*) FROM public.property_images WHERE storage_path = $1) +
+				(SELECT COUNT(*) FROM public.room_images WHERE storage_path = $1)
+			)`,
+			candidate,
+		).Scan(&refCount); err != nil {
+			return nil, err
+		}
+		if refCount == 0 {
+			obsoleteKeys = append(obsoleteKeys, candidate)
+		}
+	}
+
+	if err := tx.Commit(txCtx); err != nil {
+		return nil, err
+	}
+
+	return obsoleteKeys, nil
 }
 
 func facilityIDStrings(ids []uuid.UUID) []string {

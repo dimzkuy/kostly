@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -144,6 +145,8 @@ func (m *mockPropertiesRepo) CreatePropertyWithRooms(_ context.Context, params N
 		Address:           params.Address,
 		City:              params.City,
 		Province:          params.Province,
+		Latitude:          params.Latitude,
+		Longitude:         params.Longitude,
 		Status:            params.Status,
 		HasBookingHistory: false,
 		FacilityNames:     facilityNames,
@@ -187,6 +190,8 @@ func (m *mockPropertiesRepo) UpdateOwnerProperty(_ context.Context, params Updat
 			m.stored[i].Address = params.Address
 			m.stored[i].City = params.City
 			m.stored[i].Province = params.Province
+			m.stored[i].Latitude = params.Latitude
+			m.stored[i].Longitude = params.Longitude
 			if params.Status != nil {
 				m.stored[i].Status = *params.Status
 			}
@@ -305,6 +310,46 @@ func (m *mockPropertiesRepo) GetPublishedPropertyByID(_ context.Context, propert
 	return nil, ErrPropertyNotFound
 }
 
+func (m *mockPropertiesRepo) DeleteOwnerProperty(_ context.Context, propertyID uuid.UUID, ownerID uuid.UUID) ([]string, error) {
+	for i := range m.stored {
+		if m.stored[i].ID == propertyID && m.stored[i].OwnerID == ownerID {
+			if m.stored[i].HasBookingHistory {
+				return nil, ErrPropertyHasBookingHistory
+			}
+			var candidates []string
+			for _, img := range m.stored[i].Images {
+				candidates = append(candidates, img.StoragePath)
+			}
+			for _, rm := range m.stored[i].Rooms {
+				for _, img := range rm.Images {
+					candidates = append(candidates, img.StoragePath)
+				}
+			}
+			m.stored = append(m.stored[:i], m.stored[i+1:]...)
+			obsolete := make([]string, 0, len(candidates))
+			for _, cand := range candidates {
+				stillReferenced := false
+				for _, prop := range m.stored {
+					for _, img := range prop.Images {
+						if img.StoragePath == cand {
+							stillReferenced = true
+							break
+						}
+					}
+					if stillReferenced {
+						break
+					}
+				}
+				if !stillReferenced {
+					obsolete = append(obsolete, cand)
+				}
+			}
+			return obsolete, nil
+		}
+	}
+	return nil, ErrPropertyNotFound
+}
+
 func paginateMockProperties(matched []CreatedProperty, params ListPropertiesParams) *ListPropertiesResult {
 	total := len(matched)
 	start := params.Offset
@@ -370,6 +415,7 @@ func setupPropertiesTestRouter(repo Repository, store storage.Client) (*gin.Engi
 	ownerRoutes.GET("/properties/:id", h.GetOwner)
 	ownerRoutes.POST("/properties", h.Create)
 	ownerRoutes.PATCH("/properties/:id", h.UpdateOwner)
+	ownerRoutes.DELETE("/properties/:id", h.DeleteOwner)
 
 	return r, ownerID
 }
@@ -1456,6 +1502,287 @@ func TestPropertyPhotoGalleryManagement(t *testing.T) {
 		}
 		if env2.Data.Total != 2 || len(env2.Data.Items) != 1 {
 			t.Fatalf("expected total=2 items=1, got total=%d items=%d", env2.Data.Total, len(env2.Data.Items))
+		}
+	})
+}
+
+func TestPropertyCoordinatesValidationAndPersistence(t *testing.T) {
+	latPtr := func(v float64) *float64 { return &v }
+
+	t.Run("validates coordinates on Create and Update (ranges, pairing, NaN, Inf, null)", func(t *testing.T) {
+		repo := &mockPropertiesRepo{}
+		svc := NewService(repo, &mockStorageClient{}, "kost-photos", 15*time.Minute)
+		ownerAuth := middleware.AuthUser{UserID: uuid.New(), Role: middleware.RoleOwner, EmailVerified: true}
+
+		baseCreate := func(lat, lng *float64) CreatePropertyRequest {
+			return CreatePropertyRequest{
+				Name:       "Kost Peta",
+				GenderType: "CAMPUR",
+				Address:    "Jl. Sudirman No. 1",
+				City:       "Jakarta Selatan",
+				Province:   "DKI Jakarta",
+				Latitude:   lat,
+				Longitude:  lng,
+				Status:     "PUBLISHED",
+				Rooms:      []CreateRoomRequest{{Name: "Standard", MonthlyPrice: 1500000, Capacity: 1, Status: "ACTIVE"}},
+			}
+		}
+
+		// Both null -> valid
+		createdNull, err := svc.Create(context.Background(), ownerAuth, baseCreate(nil, nil), CreatePropertyFiles{})
+		if err != nil {
+			t.Fatalf("expected null coordinates to be valid, got %v", err)
+		}
+		if createdNull.Latitude != nil || createdNull.Longitude != nil {
+			t.Fatalf("expected nil coordinates, got lat=%v lng=%v", createdNull.Latitude, createdNull.Longitude)
+		}
+
+		// Valid pair -> valid
+		createdValid, err := svc.Create(context.Background(), ownerAuth, baseCreate(latPtr(-6.2088), latPtr(106.8456)), CreatePropertyFiles{})
+		if err != nil {
+			t.Fatalf("expected valid coordinates to succeed, got %v", err)
+		}
+		if createdValid.Latitude == nil || *createdValid.Latitude != -6.2088 || createdValid.Longitude == nil || *createdValid.Longitude != 106.8456 {
+			t.Fatalf("unexpected saved coordinates: lat=%v lng=%v", createdValid.Latitude, createdValid.Longitude)
+		}
+
+		// Invalid cases
+		invalidCases := []struct {
+			name string
+			lat  *float64
+			lng  *float64
+		}{
+			{"latitude below -90", latPtr(-90.0001), latPtr(106.8)},
+			{"latitude above 90", latPtr(90.0001), latPtr(106.8)},
+			{"longitude below -180", latPtr(-6.2), latPtr(-180.0001)},
+			{"longitude above 180", latPtr(-6.2), latPtr(180.0001)},
+			{"only latitude provided", latPtr(-6.2), nil},
+			{"only longitude provided", nil, latPtr(106.8)},
+			{"NaN latitude", latPtr(math.NaN()), latPtr(106.8)},
+			{"Inf longitude", latPtr(-6.2), latPtr(math.Inf(1))},
+		}
+
+		for _, tc := range invalidCases {
+			if _, err := svc.Create(context.Background(), ownerAuth, baseCreate(tc.lat, tc.lng), CreatePropertyFiles{}); err == nil {
+				t.Fatalf("%s: expected validation error on Create, got nil", tc.name)
+			}
+		}
+	})
+
+	t.Run("HTTP Create, Update, Clear to null, and GET preserve coordinates", func(t *testing.T) {
+		repo := &mockPropertiesRepo{}
+		r, _ := setupPropertiesTestRouter(repo, &mockStorageClient{})
+
+		createPayload := CreatePropertyRequest{
+			Name:       "Kost Koordinat",
+			GenderType: "PUTRA",
+			Address:    "Jl. Kemang No. 8",
+			City:       "Jakarta Selatan",
+			Province:   "DKI Jakarta",
+			Latitude:   latPtr(-6.2615),
+			Longitude:  latPtr(106.8106),
+			Status:     "PUBLISHED",
+			Rooms:      []CreateRoomRequest{{Name: "Standard", MonthlyPrice: 1800000, Capacity: 1, Status: "ACTIVE"}},
+		}
+		reqCreate := buildMultipartPropertyReq(t, createPayload, nil, nil)
+		reqCreate.Header.Set("Authorization", "Bearer owner-token")
+		recCreate := httptest.NewRecorder()
+		r.ServeHTTP(recCreate, reqCreate)
+		if recCreate.Code != http.StatusCreated {
+			t.Fatalf("Create expected 201, got %d (body=%s)", recCreate.Code, recCreate.Body.String())
+		}
+
+		var createdEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(recCreate.Body.Bytes(), &createdEnv); err != nil {
+			t.Fatalf("decode create: %v", err)
+		}
+		if createdEnv.Data.Latitude == nil || *createdEnv.Data.Latitude != -6.2615 {
+			t.Fatalf("expected created latitude=-6.2615, got %v", createdEnv.Data.Latitude)
+		}
+
+		// Store into mock repo for subsequent GET/PATCH
+		repo.stored = append(repo.stored, CreatedProperty{
+			ID:         createdEnv.Data.ID,
+			OwnerID:    createdEnv.Data.OwnerID,
+			Name:       createdEnv.Data.Name,
+			GenderType: createdEnv.Data.GenderType,
+			Address:    createdEnv.Data.Address,
+			City:       createdEnv.Data.City,
+			Province:   createdEnv.Data.Province,
+			Latitude:   createdEnv.Data.Latitude,
+			Longitude:  createdEnv.Data.Longitude,
+			Status:     createdEnv.Data.Status,
+		})
+
+		// Update coordinates
+		updateBody := `{"name":"Kost Koordinat","gender_type":"PUTRA","description":"","address":"Jl. Kemang No. 8","city":"Jakarta Selatan","province":"DKI Jakarta","latitude":-6.9175,"longitude":107.6191,"facility_ids":[]}`
+		reqUp := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+createdEnv.Data.ID.String(), strings.NewReader(updateBody))
+		reqUp.Header.Set("Content-Type", "application/json")
+		reqUp.Header.Set("Authorization", "Bearer owner-token")
+		recUp := httptest.NewRecorder()
+		r.ServeHTTP(recUp, reqUp)
+		if recUp.Code != http.StatusOK {
+			t.Fatalf("Update expected 200, got %d (body=%s)", recUp.Code, recUp.Body.String())
+		}
+		var upEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		_ = json.Unmarshal(recUp.Body.Bytes(), &upEnv)
+		if upEnv.Data.Latitude == nil || *upEnv.Data.Latitude != -6.9175 || upEnv.Data.Longitude == nil || *upEnv.Data.Longitude != 107.6191 {
+			t.Fatalf("expected updated coordinates (-6.9175, 107.6191), got (%v, %v)", upEnv.Data.Latitude, upEnv.Data.Longitude)
+		}
+
+		// Clear coordinates to null
+		clearBody := `{"name":"Kost Koordinat","gender_type":"PUTRA","description":"","address":"Jl. Kemang No. 8","city":"Jakarta Selatan","province":"DKI Jakarta","latitude":null,"longitude":null,"facility_ids":[]}`
+		reqClr := httptest.NewRequest(http.MethodPatch, "/api/v1/owner/properties/"+createdEnv.Data.ID.String(), strings.NewReader(clearBody))
+		reqClr.Header.Set("Content-Type", "application/json")
+		reqClr.Header.Set("Authorization", "Bearer owner-token")
+		recClr := httptest.NewRecorder()
+		r.ServeHTTP(recClr, reqClr)
+		if recClr.Code != http.StatusOK {
+			t.Fatalf("Clear expected 200, got %d (body=%s)", recClr.Code, recClr.Body.String())
+		}
+		var clrEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		_ = json.Unmarshal(recClr.Body.Bytes(), &clrEnv)
+		if clrEnv.Data.Latitude != nil || clrEnv.Data.Longitude != nil {
+			t.Fatalf("expected cleared coordinates to be nil, got (%v, %v)", clrEnv.Data.Latitude, clrEnv.Data.Longitude)
+		}
+
+		// Verify GET reflects cleared coordinates
+		reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/properties/"+createdEnv.Data.ID.String(), nil)
+		reqGet.Header.Set("Authorization", "Bearer tenant-token")
+		recGet := httptest.NewRecorder()
+		r.ServeHTTP(recGet, reqGet)
+		if recGet.Code != http.StatusOK {
+			t.Fatalf("GET expected 200, got %d", recGet.Code)
+		}
+		var getEnv struct {
+			Data PropertyResponse `json:"data"`
+		}
+		_ = json.Unmarshal(recGet.Body.Bytes(), &getEnv)
+		if getEnv.Data.Latitude != nil || getEnv.Data.Longitude != nil {
+			t.Fatalf("expected GET coordinates to be nil after clear, got (%v, %v)", getEnv.Data.Latitude, getEnv.Data.Longitude)
+		}
+	})
+}
+
+func TestDeleteOwnerProperty(t *testing.T) {
+	otherOwnerID := uuid.New()
+	repo := &mockPropertiesRepo{
+		validFacilities: map[uuid.UUID]string{},
+	}
+	store := &mockStorageClient{}
+	r, ownerID := setupPropertiesTestRouter(repo, store)
+
+	ownPropID := uuid.New()
+	otherPropID := uuid.New()
+	bookedPropID := uuid.New()
+
+	store.objects = map[string]string{
+		"kost-photos/properties/" + ownPropID.String() + "/cover.jpg": "image/jpeg",
+	}
+
+	repo.stored = []CreatedProperty{
+		{
+			ID:                ownPropID,
+			OwnerID:           ownerID,
+			Name:              "Kost Milik Sendiri",
+			GenderType:        "CAMPUR",
+			Address:           "Jl. Mawar 1",
+			City:              "Jakarta Selatan",
+			Province:          "DKI Jakarta",
+			Status:            "PUBLISHED",
+			HasBookingHistory: false,
+			Images: []CreatedImage{
+				{ID: uuid.New(), StoragePath: "properties/" + ownPropID.String() + "/cover.jpg", SortOrder: 0},
+			},
+		},
+		{
+			ID:                otherPropID,
+			OwnerID:           otherOwnerID,
+			Name:              "Kost Owner Lain",
+			GenderType:        "PUTRA",
+			Address:           "Jl. Melati 2",
+			City:              "Bandung",
+			Province:          "Jawa Barat",
+			Status:            "PUBLISHED",
+			HasBookingHistory: false,
+		},
+		{
+			ID:                bookedPropID,
+			OwnerID:           ownerID,
+			Name:              "Kost Ada Booking",
+			GenderType:        "PUTRI",
+			Address:           "Jl. Anggrek 3",
+			City:              "Sleman",
+			Province:          "DI Yogyakarta",
+			Status:            "PUBLISHED",
+			HasBookingHistory: true,
+		},
+	}
+
+	t.Run("unauthenticated request is rejected with 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties/"+ownPropID.String(), nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d", rec.Code)
+		}
+	})
+
+	t.Run("TENANT cannot delete property (403)", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties/"+ownPropID.String(), nil)
+		req.Header.Set("Authorization", "Bearer tenant-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("OWNER cannot delete another owner's property (404)", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties/"+otherPropID.String(), nil)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("property with booking history is rejected with 409", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties/"+bookedPropID.String(), nil)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("OWNER deletes own eligible property and cannot delete it again", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties/"+ownPropID.String(), nil)
+		req.Header.Set("Authorization", "Bearer owner-token")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if len(store.objects) != 0 {
+			t.Fatalf("expected obsolete storage object to be deleted, remaining=%v", store.objects)
+		}
+
+		// Second delete on already deleted property returns 404
+		req2 := httptest.NewRequest(http.MethodDelete, "/api/v1/owner/properties/"+ownPropID.String(), nil)
+		req2.Header.Set("Authorization", "Bearer owner-token")
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on second delete, got %d (body=%s)", rec2.Code, rec2.Body.String())
 		}
 	})
 }

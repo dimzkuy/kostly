@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -42,6 +43,8 @@ type CreatePropertyRequest struct {
 	Address     string              `json:"address"`
 	City        string              `json:"city"`
 	Province    string              `json:"province"`
+	Latitude    *float64            `json:"latitude"`
+	Longitude   *float64            `json:"longitude"`
 	Status      string              `json:"status"`
 	FacilityIDs []string            `json:"facility_ids"`
 	Rooms       []CreateRoomRequest `json:"rooms"`
@@ -55,6 +58,8 @@ type UpdatePropertyRequest struct {
 	Address        string   `json:"address"`
 	City           string   `json:"city"`
 	Province       string   `json:"province"`
+	Latitude       *float64 `json:"latitude"`
+	Longitude      *float64 `json:"longitude"`
 	Status         *string  `json:"status,omitempty"`
 	FacilityIDs    []string `json:"facility_ids"`
 	RemoveImageIDs []string `json:"remove_image_ids,omitempty"`
@@ -96,6 +101,8 @@ type PropertyResponse struct {
 	Address           string         `json:"address"`
 	City              string         `json:"city"`
 	Province          string         `json:"province"`
+	Latitude          *float64       `json:"latitude"`
+	Longitude         *float64       `json:"longitude"`
 	Status            string         `json:"status"`
 	HasBookingHistory bool           `json:"has_booking_history"`
 	Facilities        []string       `json:"facilities"`
@@ -143,6 +150,7 @@ type Service interface {
 	ListPublishedProperties(ctx context.Context, limit, offset int) (*PropertyListResponse, error)
 	GetOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID) (*PropertyResponse, error)
 	GetPropertyByID(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID) (*PropertyResponse, error)
+	DeleteOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID) error
 }
 
 type service struct {
@@ -288,6 +296,8 @@ func validateCreateProperty(
 	if !ok {
 		details["gender_type"] = "Gender type must be CAMPUR, PUTRA, or PUTRI."
 	}
+
+	validateCoordinates(req.Latitude, req.Longitude, details)
 
 	var descPtr *string
 	if trimmedDesc := strings.TrimSpace(req.Description); trimmedDesc != "" {
@@ -436,6 +446,8 @@ func validateCreateProperty(
 		Address:     address,
 		City:        city,
 		Province:    province,
+		Latitude:    req.Latitude,
+		Longitude:   req.Longitude,
 		Status:      status,
 		FacilityIDs: facilityIDs,
 		Images:      propImages,
@@ -483,6 +495,8 @@ func (s *service) toPropertyResponse(ctx context.Context, created *CreatedProper
 		Address:           created.Address,
 		City:              created.City,
 		Province:          created.Province,
+		Latitude:          created.Latitude,
+		Longitude:         created.Longitude,
 		Status:            created.Status,
 		HasBookingHistory: created.HasBookingHistory,
 		Facilities:        created.FacilityNames,
@@ -570,6 +584,8 @@ func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.A
 	if len(province) < 2 || utf8.RuneCountInString(province) > 100 {
 		details["province"] = "Province is required."
 	}
+
+	validateCoordinates(req.Latitude, req.Longitude, details)
 
 	descTrimmed := strings.TrimSpace(req.Description)
 	if utf8.RuneCountInString(descTrimmed) > 2000 {
@@ -717,6 +733,8 @@ func (s *service) UpdateOwnerProperty(ctx context.Context, authUser middleware.A
 		Address:        address,
 		City:           city,
 		Province:       province,
+		Latitude:       req.Latitude,
+		Longitude:      req.Longitude,
 		Status:         statusPtr,
 		FacilityIDs:    facilityIDs,
 		CoverImage:     coverParam,
@@ -796,6 +814,30 @@ func (s *service) GetPropertyByID(ctx context.Context, authUser middleware.AuthU
 	return s.toPropertyResponse(ctx, prop), nil
 }
 
+func (s *service) DeleteOwnerProperty(ctx context.Context, authUser middleware.AuthUser, propertyID uuid.UUID) error {
+	if authUser.UserID == uuid.Nil {
+		return errors.New("authenticated user_id is missing")
+	}
+	if propertyID == uuid.Nil {
+		return ErrPropertyNotFound
+	}
+
+	obsoleteKeys, err := s.repo.DeleteOwnerProperty(ctx, propertyID, authUser.UserID)
+	if err != nil {
+		return err
+	}
+
+	if s.storage != nil {
+		for _, oldKey := range obsoleteKeys {
+			if delErr := s.storage.DeleteObject(ctx, s.bucket, oldKey); delErr != nil && !errors.Is(delErr, storage.ErrObjectNotFound) {
+				log.Printf("properties: failed to delete storage object %q after property deletion: %v", oldKey, delErr)
+			}
+		}
+	}
+
+	return nil
+}
+
 func (s *service) toPropertyListResponse(ctx context.Context, res *ListPropertiesResult, limit, offset int) *PropertyListResponse {
 	items := make([]PropertyResponse, 0, len(res.Items))
 	for i := range res.Items {
@@ -806,5 +848,25 @@ func (s *service) toPropertyListResponse(ctx context.Context, res *ListPropertie
 		Total:  res.Total,
 		Limit:  limit,
 		Offset: offset,
+	}
+}
+
+func validateCoordinates(lat, lng *float64, details map[string]string) {
+	if (lat == nil) != (lng == nil) {
+		if lat == nil {
+			details["latitude"] = "Latitude and longitude must be provided together."
+		} else {
+			details["longitude"] = "Latitude and longitude must be provided together."
+		}
+		return
+	}
+	if lat == nil && lng == nil {
+		return
+	}
+	if math.IsNaN(*lat) || math.IsInf(*lat, 0) || *lat < -90 || *lat > 90 {
+		details["latitude"] = "Latitude must be a finite number between -90 and 90."
+	}
+	if math.IsNaN(*lng) || math.IsInf(*lng, 0) || *lng < -180 || *lng > 180 {
+		details["longitude"] = "Longitude must be a finite number between -180 and 180."
 	}
 }

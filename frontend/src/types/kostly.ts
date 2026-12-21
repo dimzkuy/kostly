@@ -65,6 +65,8 @@ export interface BackendPropertyResponse {
   address: string;
   city: string;
   province: string;
+  latitude?: number | null;
+  longitude?: number | null;
   status: PropertyStatus;
   has_booking_history: boolean;
   facilities: string[];
@@ -102,6 +104,8 @@ export interface PropertyItem {
   landmark?: string;
   city: string;
   province: string;
+  latitude?: number | null;
+  longitude?: number | null;
   genderType: KostGenderType;
   status: PropertyStatus;
   verified: boolean;

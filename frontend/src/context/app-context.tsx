@@ -89,6 +89,7 @@ interface AppContextValue {
   updateBookingStatus: (bookingId: string, status: BookingItem['status'], note?: string) => Promise<void>;
   addOwnerProperty: (property: PropertyItem) => void;
   updateOwnerProperty: (property: PropertyItem) => void;
+  removeOwnerProperty: (propertyId: string) => void;
   clearUnreadNotifications: () => void;
 }
 
@@ -640,6 +641,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
       updateOwnerProperty: (property) => {
         setProperties((prev) => prev.map((p) => (p.id === property.id ? property : p)));
+      },
+      removeOwnerProperty: (propertyId) => {
+        setProperties((prev) => prev.filter((p) => p.id !== propertyId));
       },
       clearUnreadNotifications: () => {
         setUnreadNotifications(0);

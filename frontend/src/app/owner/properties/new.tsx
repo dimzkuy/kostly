@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import type { AppIconName } from '@/components/ui/app-icon.types';
+import { PropertyMap } from '@/components/map/property-map';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
@@ -83,6 +84,8 @@ export default function AddPropertyScreen() {
   const [selectedCityIdx, setSelectedCityIdx] = useState(0);
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
   const [fullAddress, setFullAddress] = useState('');
+  const [latitude, setLatitude] = useState<number | null>(null);
+  const [longitude, setLongitude] = useState<number | null>(null);
   const [selectedFacilityIds, setSelectedFacilityIds] = useState<string[]>([]);
   const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
   const [rooms, setRooms] = useState<RoomDraft[]>(() => [createEmptyRoomDraft(1)]);
@@ -304,6 +307,8 @@ export default function AddPropertyScreen() {
         address: fullAddress.trim(),
         city: selectedCity.city,
         province: selectedCity.province,
+        latitude,
+        longitude,
         status: targetStatus,
         facility_ids: selectedFacilityIds,
         rooms: parsedRooms,
@@ -318,7 +323,7 @@ export default function AddPropertyScreen() {
           : 'Properti dan kamar berhasil disimpan sebagai Draf.'
       );
       setTimeout(() => {
-        router.replace(ROUTES.ownerProperties);
+        router.replace(ROUTES.explore);
       }, 450);
     } catch (err) {
       const msg =
@@ -326,7 +331,6 @@ export default function AddPropertyScreen() {
           ? err.message
           : 'Gagal menyimpan properti ke server. Periksa koneksi Anda dan coba lagi.';
       setSubmitError(msg);
-    } finally {
       submittingRef.current = false;
       setSubmitting(false);
     }
@@ -528,22 +532,54 @@ export default function AddPropertyScreen() {
                 </View>
               </View>
 
-              {/* Map Snapshot Preview */}
-              <View style={styles.mapPreview}>
-                <View style={styles.mapGridOverlay}>
-                  <AppIcon name="map" size={34} color={Palette.primary[300]} />
-                  <Text style={styles.mapCoordText}>
-                    {selectedCity.city}, {selectedCity.province}
-                  </Text>
-                </View>
-                <View style={styles.mapFooterBar}>
+              {/* Interactive Location Map */}
+              <View style={styles.mapSection}>
+                <View style={styles.mapHeaderRow}>
                   <View style={styles.mapPinRow}>
-                    <AppIcon name="navigate" size={17} color={Palette.primary[600]} />
-                    <Text style={styles.mapPinLabel}>Pin Lokasi Terkonfirmasi</Text>
+                    <AppIcon name="navigate" size={16} color={Palette.primary[600]} />
+                    <Text style={styles.fieldLabel}>Pin Lokasi di Peta (Opsional)</Text>
                   </View>
-                  <Pressable onPress={() => showToast('Koordinat peta diperbarui.')}>
-                    <Text style={styles.mapChangeLink}>Ubah Titik</Text>
-                  </Pressable>
+                  {latitude !== null && longitude !== null ? (
+                    <Pressable
+                      onPress={() => {
+                        setLatitude(null);
+                        setLongitude(null);
+                        showToast('Pin lokasi direset.');
+                      }}
+                      style={styles.mapResetBtn}
+                    >
+                      <Text style={styles.mapResetText}>Reset Lokasi</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <PropertyMap
+                  latitude={latitude}
+                  longitude={longitude}
+                  interactive
+                  markerTitle={propertyName.trim() || 'Lokasi Kost Baru'}
+                  height={250}
+                  onChangeCoordinate={(coords) => {
+                    if (coords) {
+                      setLatitude(coords.latitude);
+                      setLongitude(coords.longitude);
+                    } else {
+                      setLatitude(null);
+                      setLongitude(null);
+                    }
+                  }}
+                />
+
+                <View style={styles.mapCoordSummary}>
+                  {latitude !== null && longitude !== null ? (
+                    <Text style={styles.mapCoordBadge}>
+                      Koordinat dipilih: {latitude.toFixed(6)}, {longitude.toFixed(6)}
+                    </Text>
+                  ) : (
+                    <Text style={styles.mapCoordEmpty}>
+                      Ketuk peta atau geser marker untuk menentukan titik lokasi kost.
+                    </Text>
+                  )}
                 </View>
               </View>
             </View>
@@ -1616,5 +1652,41 @@ const styles = StyleSheet.create({
   roomFooterRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  mapSection: {
+    gap: 8,
+    marginTop: 4,
+  },
+  mapHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  mapResetBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Palette.neutral[300],
+    backgroundColor: Palette.neutral[0],
+  },
+  mapResetText: {
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.neutral[700],
+  },
+  mapCoordSummary: {
+    paddingHorizontal: 2,
+  },
+  mapCoordBadge: {
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.primary[700],
+  },
+  mapCoordEmpty: {
+    fontSize: 12,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[500],
   },
 });

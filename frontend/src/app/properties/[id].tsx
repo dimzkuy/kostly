@@ -13,6 +13,7 @@ import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AppIcon } from '@/components/ui/app-icon';
+import { PropertyMap } from '@/components/map/property-map';
 import { ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
@@ -262,6 +263,32 @@ export default function PropertyDetailScreen() {
                 </View>
               ))}
             </View>
+          </View>
+
+          {/* Property Location Map Section */}
+          <View style={styles.sectionBlock}>
+            <Text style={styles.sectionTitle}>Lokasi Properti</Text>
+            {property.latitude != null && property.longitude != null ? (
+              <View style={styles.mapBlock}>
+                <PropertyMap
+                  latitude={property.latitude}
+                  longitude={property.longitude}
+                  interactive={false}
+                  markerTitle={property.name}
+                  height={240}
+                />
+                <Text style={styles.mapCoordText}>
+                  {property.latitude.toFixed(6)}, {property.longitude.toFixed(6)}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.mapEmptyCard}>
+                <AppIcon name="map" size={20} color={Palette.neutral[400]} />
+                <Text style={styles.mapEmptyText}>
+                  Lokasi peta belum ditambahkan oleh pemilik kost.
+                </Text>
+              </View>
+            )}
           </View>
 
           {/* Rooms Section */}
@@ -1035,5 +1062,29 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: 'Inter_500Medium',
     color: Palette.semantic.danger600,
+  },
+  mapBlock: {
+    gap: 10,
+  },
+  mapCoordText: {
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.neutral[500],
+  },
+  mapEmptyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: Palette.neutral[50],
+    borderWidth: 1,
+    borderColor: Palette.neutral[200],
+  },
+  mapEmptyText: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[500],
   },
 });

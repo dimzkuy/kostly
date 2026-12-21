@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -16,7 +16,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import type { AppIconName } from '@/components/ui/app-icon.types';
-import { ToastBanner } from '@/components/ui/confirm-dialog';
+import { PropertyMap } from '@/components/map/property-map';
+import { ConfirmDialog, ToastBanner } from '@/components/ui/confirm-dialog';
 import { ResponsiveContainer } from '@/components/ui/responsive-container';
 import { StackHeader } from '@/components/ui/screen-header';
 import { ROUTES } from '@/constants/routes';
@@ -26,6 +27,7 @@ import { CITY_OPTIONS } from '@/constants/locations';
 import { useFacilities } from '@/hooks/use-facilities';
 import {
   ApiError,
+  deleteOwnerProperty as deleteOwnerPropertyApi,
   getOwnerPropertyById,
   mapBackendPropertyToItem,
   updateOwnerProperty as updateOwnerPropertyApi,
@@ -44,7 +46,7 @@ export default function EditPropertyScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { updateOwnerProperty, refreshProperties } = useApp();
+  const { updateOwnerProperty, removeOwnerProperty, refreshProperties } = useApp();
   const {
     facilities: availableFacilities,
     isLoading: facilitiesLoading,
@@ -64,6 +66,8 @@ export default function EditPropertyScreen() {
   const [selectedCityIdx, setSelectedCityIdx] = useState(0);
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
   const [fullAddress, setFullAddress] = useState('');
+  const [latitude, setLatitude] = useState<number | null>(null);
+  const [longitude, setLongitude] = useState<number | null>(null);
   const [selectedFacilities, setSelectedFacilities] = useState<string[]>([]);
   const [existingCover, setExistingCover] = useState<BackendImageDTO | null>(null);
   const [existingGallery, setExistingGallery] = useState<BackendImageDTO[]>([]);
@@ -71,6 +75,10 @@ export default function EditPropertyScreen() {
   const [pendingCover, setPendingCover] = useState<PendingUploadPhoto | null>(null);
   const [pendingGallery, setPendingGallery] = useState<PendingUploadPhoto[]>([]);
   const [isSaving, setIsSaving] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletingRef = useRef(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -90,6 +98,8 @@ export default function EditPropertyScreen() {
         setDescription(mapped.description);
         setSelectedCityIdx(cityIdx);
         setFullAddress(mapped.address);
+        setLatitude(mapped.latitude ?? null);
+        setLongitude(mapped.longitude ?? null);
         setSelectedFacilities(mapped.facilities);
         setExistingCover(sortedImages[0] ?? null);
         setExistingGallery(sortedImages.slice(1));
@@ -239,6 +249,8 @@ export default function EditPropertyScreen() {
         address: fullAddress.trim(),
         city: selectedCity.city,
         province: selectedCity.province,
+        latitude,
+        longitude,
         facility_ids: facilityIds,
         remove_image_ids: removedImageIds.length > 0 ? removedImageIds : undefined,
         coverImage: pendingCover,
@@ -259,6 +271,32 @@ export default function EditPropertyScreen() {
       showToast(msg);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleDeleteProperty = async () => {
+    if (!property || deletingRef.current || isDeleting || isSaving) return;
+    deletingRef.current = true;
+    setIsDeleting(true);
+    setDeleteError(null);
+
+    try {
+      await deleteOwnerPropertyApi(property.id);
+      setDeleteConfirmOpen(false);
+      removeOwnerProperty(property.id);
+      void refreshProperties();
+      showToast('Properti berhasil dihapus.');
+      setTimeout(() => {
+        router.replace(ROUTES.explore);
+      }, 450);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal menghapus properti dari server. Coba lagi.';
+      setDeleteError(msg);
+      deletingRef.current = false;
+      setIsDeleting(false);
     }
   };
 
@@ -440,6 +478,54 @@ export default function EditPropertyScreen() {
                   placeholderTextColor={Palette.neutral[400]}
                   style={styles.simpleInput}
                 />
+              </View>
+
+              <View style={styles.mapSection}>
+                <View style={styles.mapHeaderRow}>
+                  <View style={styles.mapPinRow}>
+                    <AppIcon name="navigate" size={16} color={Palette.primary[600]} />
+                    <Text style={styles.fieldLabel}>Pin Lokasi di Peta (Opsional)</Text>
+                  </View>
+                  {latitude !== null && longitude !== null ? (
+                    <Pressable
+                      onPress={() => {
+                        setLatitude(null);
+                        setLongitude(null);
+                        showToast('Pin lokasi dihapus.');
+                      }}
+                      style={styles.mapResetBtn}
+                    >
+                      <Text style={styles.mapResetText}>Reset Lokasi</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <PropertyMap
+                  latitude={latitude}
+                  longitude={longitude}
+                  interactive
+                  markerTitle={propertyName.trim() || 'Lokasi Properti'}
+                  height={250}
+                  onChangeCoordinate={(coords) => {
+                    if (coords) {
+                      setLatitude(coords.latitude);
+                      setLongitude(coords.longitude);
+                    } else {
+                      setLatitude(null);
+                      setLongitude(null);
+                    }
+                  }}
+                />
+
+                {latitude !== null && longitude !== null ? (
+                  <Text style={styles.mapCoordBadge}>
+                    Koordinat tersimpan: {latitude.toFixed(6)}, {longitude.toFixed(6)}
+                  </Text>
+                ) : (
+                  <Text style={styles.mapCoordEmpty}>
+                    Ketuk peta atau geser marker untuk menentukan titik lokasi properti.
+                  </Text>
+                )}
               </View>
             </View>
 
@@ -626,6 +712,20 @@ export default function EditPropertyScreen() {
                 )}
               </View>
             </View>
+
+            <Pressable
+              disabled={isSaving || isDeleting}
+              onPress={() => {
+                setDeleteError(null);
+                setDeleteConfirmOpen(true);
+              }}
+              style={({ pressed }) => [
+                styles.deletePropertyBtn,
+                (pressed || isSaving || isDeleting) && styles.pressed,
+              ]}>
+              <AppIcon name="close-circle" size={18} color={Palette.semantic.danger600} />
+              <Text style={styles.deletePropertyBtnText}>Hapus Properti</Text>
+            </Pressable>
           </View>
         </ResponsiveContainer>
       </ScrollView>
@@ -663,7 +763,7 @@ export default function EditPropertyScreen() {
         animationType="fade"
         onRequestClose={() => setCityPickerOpen(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setCityPickerOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+          <Pressable style={styles.modalCard} onPress={() => { }}>
             <Text style={styles.modalTitle}>Pilih Kota / Area Wilayah</Text>
             {CITY_OPTIONS.map((city, idx) => {
               const selected = idx === selectedCityIdx;
@@ -689,6 +789,23 @@ export default function EditPropertyScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <ConfirmDialog
+        visible={deleteConfirmOpen}
+        title="Hapus Properti?"
+        message={`Apakah kamu yakin ingin menghapus properti "${property.name}"? Tindakan ini tidak dapat dibatalkan.`}
+        cancelLabel="Batal"
+        confirmLabel="Ya, Hapus Properti"
+        destructive
+        isLoading={isDeleting}
+        error={deleteError}
+        onCancel={() => {
+          if (isDeleting) return;
+          setDeleteConfirmOpen(false);
+          setDeleteError(null);
+        }}
+        onConfirm={() => void handleDeleteProperty()}
+      />
 
       <ToastBanner visible={!!toastMsg} message={toastMsg ?? ''} />
     </View>
@@ -1156,5 +1273,61 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     borderTopWidth: 1,
     borderTopColor: Palette.neutral[100],
+  },
+  mapSection: {
+    gap: 8,
+    marginTop: 4,
+  },
+  mapHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  mapPinRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  mapResetBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Palette.neutral[300],
+    backgroundColor: Palette.neutral[0],
+  },
+  mapResetText: {
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.neutral[700],
+  },
+  mapCoordBadge: {
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.primary[700],
+  },
+  mapCoordEmpty: {
+    fontSize: 12,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[500],
+  },
+  deletePropertyBtn: {
+    marginTop: 4,
+    height: 48,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: Palette.semantic.danger50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  deletePropertyBtnText: {
+    fontSize: 14,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.semantic.danger600,
   },
 });

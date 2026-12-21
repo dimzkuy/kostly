@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppIcon } from '@/components/ui/app-icon';
 import { Palette } from '@/constants/theme';
@@ -11,6 +11,8 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  isLoading?: boolean;
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -22,29 +24,56 @@ export function ConfirmDialog({
   confirmLabel = 'Konfirmasi',
   cancelLabel = 'Batal',
   destructive = false,
+  isLoading = false,
+  error = null,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   return (
-    <Modal transparent visible={visible} animationType="fade" onRequestClose={onCancel}>
-      <Pressable style={styles.backdrop} onPress={onCancel}>
+    <Modal
+      transparent
+      visible={visible}
+      animationType="fade"
+      onRequestClose={() => {
+        if (!isLoading) onCancel();
+      }}>
+      <Pressable
+        style={styles.backdrop}
+        onPress={() => {
+          if (!isLoading) onCancel();
+        }}>
         <Pressable style={styles.dialog} onPress={() => {}}>
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.message}>{message}</Text>
+          {error ? (
+            <View style={styles.errorBox}>
+              <AppIcon name="error" size={16} color={Palette.semantic.danger600} />
+              <Text style={styles.errorText}>{error}</Text>
+            </View>
+          ) : null}
           <View style={styles.actions}>
             <Pressable
+              disabled={isLoading}
               onPress={onCancel}
-              style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}>
+              style={({ pressed }) => [
+                styles.cancelBtn,
+                (pressed || isLoading) && styles.pressed,
+              ]}>
               <Text style={styles.cancelText}>{cancelLabel}</Text>
             </Pressable>
             <Pressable
+              disabled={isLoading}
               onPress={onConfirm}
               style={({ pressed }) => [
                 styles.confirmBtn,
                 destructive && styles.destructiveBtn,
-                pressed && styles.pressed,
+                (pressed || isLoading) && styles.pressed,
               ]}>
-              <Text style={styles.confirmText}>{confirmLabel}</Text>
+              {isLoading ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.confirmText}>{confirmLabel}</Text>
+              )}
             </Pressable>
           </View>
         </Pressable>
@@ -137,6 +166,27 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     backgroundColor: Palette.primary[600],
+    minWidth: 88,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: Palette.semantic.danger50,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.semantic.danger600,
   },
   destructiveBtn: {
     backgroundColor: Palette.semantic.danger600,

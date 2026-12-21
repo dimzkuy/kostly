@@ -85,6 +85,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	ownerRoutes.GET("/properties/:id", propertiesHandler.GetOwner)
 	ownerRoutes.POST("/properties", propertiesHandler.Create)
 	ownerRoutes.PATCH("/properties/:id", propertiesHandler.UpdateOwner)
+	ownerRoutes.DELETE("/properties/:id", propertiesHandler.DeleteOwner)
 
 	bookingsRepo := bookings.NewRepository(pool)
 	bookingsService := bookings.NewService(bookingsRepo, storageClient, cfg.SupabaseKostPhotosBucket, cfg.SupabaseAvatarSignedURLTTL)
