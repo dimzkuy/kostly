@@ -231,6 +231,9 @@ func TestPropertiesRoutesRegisteredWithExpectedMethods(t *testing.T) {
 		"GET /api/v1/owner/bookings",
 		"PATCH /api/v1/owner/bookings/:id/approve",
 		"PATCH /api/v1/owner/bookings/:id/reject",
+		"GET /api/v1/notifications",
+		"PATCH /api/v1/notifications/read-all",
+		"PATCH /api/v1/notifications/:id/read",
 	}
 	for _, key := range expected {
 		if !registered[key] {

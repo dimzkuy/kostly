@@ -172,3 +172,50 @@ export interface BackendBookingListResponse {
   limit: number;
   offset: number;
 }
+
+export type NotificationType =
+  | 'BOOKING_CREATED'
+  | 'BOOKING_APPROVED'
+  | 'BOOKING_REJECTED'
+  | 'BOOKING_CANCELLED'
+  | (string & {});
+
+export interface BackendNotificationData {
+  booking_id?: string;
+  property_id?: string;
+  room_id?: string;
+  status?: string;
+}
+
+export interface BackendNotificationDTO {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  data?: BackendNotificationData;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+}
+
+export interface BackendNotificationListResponse {
+  items: BackendNotificationDTO[];
+  unread_count: number;
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface NotificationItem {
+  id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  bookingId?: string;
+  propertyId?: string;
+  roomId?: string;
+  status?: string;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}

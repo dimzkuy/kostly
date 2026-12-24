@@ -3,8 +3,10 @@ package bookings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/dimzkuy/kostly/internal/modules/notifications"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -92,12 +94,16 @@ type Repository interface {
 }
 
 type postgresRepository struct {
-	pool *pgxpool.Pool
+	pool               *pgxpool.Pool
+	insertNotification func(ctx context.Context, tx pgx.Tx, params notifications.InsertParams) error
 }
 
 // NewRepository creates a PostgreSQL-backed bookings Repository.
 func NewRepository(pool *pgxpool.Pool) Repository {
-	return &postgresRepository{pool: pool}
+	return &postgresRepository{
+		pool:               pool,
+		insertNotification: notifications.InsertTx,
+	}
 }
 
 func (r *postgresRepository) CreateBooking(ctx context.Context, params CreateBookingParams) (*BookingRecord, error) {
@@ -117,7 +123,7 @@ func (r *postgresRepository) CreateBooking(ctx context.Context, params CreateBoo
 	}()
 
 	const roomQuery = `
-		SELECT r.monthly_price, r.status, p.status
+		SELECT r.monthly_price, r.status, r.name, p.id, p.owner_id, p.name, p.status
 		FROM public.rooms r
 		JOIN public.properties p ON p.id = r.property_id
 		WHERE r.id = $1
@@ -125,8 +131,20 @@ func (r *postgresRepository) CreateBooking(ctx context.Context, params CreateBoo
 	`
 	var monthlyPrice int64
 	var roomStatus string
+	var roomName string
+	var propID uuid.UUID
+	var propOwnerID uuid.UUID
+	var propName string
 	var propertyStatus string
-	err = tx.QueryRow(txCtx, roomQuery, params.RoomID).Scan(&monthlyPrice, &roomStatus, &propertyStatus)
+	err = tx.QueryRow(txCtx, roomQuery, params.RoomID).Scan(
+		&monthlyPrice,
+		&roomStatus,
+		&roomName,
+		&propID,
+		&propOwnerID,
+		&propName,
+		&propertyStatus,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrRoomNotFound
@@ -201,6 +219,21 @@ func (r *postgresRepository) CreateBooking(ctx context.Context, params CreateBoo
 		if mapped := mapExclusionConstraintErr(err); mapped != nil {
 			return nil, mapped
 		}
+		return nil, err
+	}
+
+	if err := r.insertNotification(txCtx, tx, notifications.InsertParams{
+		UserID: propOwnerID,
+		Type:   notifications.TypeBookingCreated,
+		Title:  "Pengajuan Sewa Baru",
+		Body:   fmt.Sprintf("Ada pengajuan sewa baru untuk kamar %s di %s.", roomName, propName),
+		Data: map[string]any{
+			"booking_id":  bookingID.String(),
+			"property_id": propID.String(),
+			"room_id":     params.RoomID.String(),
+			"status":      StatusPending,
+		},
+	}); err != nil {
 		return nil, err
 	}
 
@@ -301,7 +334,7 @@ func (r *postgresRepository) ApproveOwnerBooking(ctx context.Context, bookingID,
 	}()
 
 	const lockQuery = `
-		SELECT b.status, p.owner_id
+		SELECT b.status, b.tenant_id, p.owner_id, p.id, p.name, r.id, r.name
 		FROM public.bookings b
 		JOIN public.rooms r ON r.id = b.room_id
 		JOIN public.properties p ON p.id = r.property_id
@@ -309,8 +342,21 @@ func (r *postgresRepository) ApproveOwnerBooking(ctx context.Context, bookingID,
 		FOR UPDATE OF b
 	`
 	var currentStatus string
+	var tenantID uuid.UUID
 	var propOwnerID uuid.UUID
-	err = tx.QueryRow(txCtx, lockQuery, bookingID).Scan(&currentStatus, &propOwnerID)
+	var propID uuid.UUID
+	var propName string
+	var roomID uuid.UUID
+	var roomName string
+	err = tx.QueryRow(txCtx, lockQuery, bookingID).Scan(
+		&currentStatus,
+		&tenantID,
+		&propOwnerID,
+		&propID,
+		&propName,
+		&roomID,
+		&roomName,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrBookingNotFound
@@ -336,6 +382,21 @@ func (r *postgresRepository) ApproveOwnerBooking(ctx context.Context, bookingID,
 		if mapped := mapExclusionConstraintErr(err); mapped != nil {
 			return nil, mapped
 		}
+		return nil, err
+	}
+
+	if err := r.insertNotification(txCtx, tx, notifications.InsertParams{
+		UserID: tenantID,
+		Type:   notifications.TypeBookingApproved,
+		Title:  "Pengajuan Sewa Disetujui",
+		Body:   fmt.Sprintf("Pengajuan sewa Anda untuk kamar %s di %s telah disetujui.", roomName, propName),
+		Data: map[string]any{
+			"booking_id":  bookingID.String(),
+			"property_id": propID.String(),
+			"room_id":     roomID.String(),
+			"status":      StatusApproved,
+		},
+	}); err != nil {
 		return nil, err
 	}
 
@@ -366,7 +427,7 @@ func (r *postgresRepository) RejectOwnerBooking(ctx context.Context, bookingID, 
 	}()
 
 	const lockQuery = `
-		SELECT b.status, p.owner_id
+		SELECT b.status, b.tenant_id, p.owner_id, p.id, p.name, r.id, r.name
 		FROM public.bookings b
 		JOIN public.rooms r ON r.id = b.room_id
 		JOIN public.properties p ON p.id = r.property_id
@@ -374,8 +435,21 @@ func (r *postgresRepository) RejectOwnerBooking(ctx context.Context, bookingID, 
 		FOR UPDATE OF b
 	`
 	var currentStatus string
+	var tenantID uuid.UUID
 	var propOwnerID uuid.UUID
-	err = tx.QueryRow(txCtx, lockQuery, bookingID).Scan(&currentStatus, &propOwnerID)
+	var propID uuid.UUID
+	var propName string
+	var roomID uuid.UUID
+	var roomName string
+	err = tx.QueryRow(txCtx, lockQuery, bookingID).Scan(
+		&currentStatus,
+		&tenantID,
+		&propOwnerID,
+		&propID,
+		&propName,
+		&roomID,
+		&roomName,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrBookingNotFound
@@ -398,6 +472,21 @@ func (r *postgresRepository) RejectOwnerBooking(ctx context.Context, bookingID, 
 		WHERE id = $1
 	`
 	if _, err := tx.Exec(txCtx, rejectQuery, bookingID, decisionNote); err != nil {
+		return nil, err
+	}
+
+	if err := r.insertNotification(txCtx, tx, notifications.InsertParams{
+		UserID: tenantID,
+		Type:   notifications.TypeBookingRejected,
+		Title:  "Pengajuan Sewa Ditolak",
+		Body:   fmt.Sprintf("Pengajuan sewa Anda untuk kamar %s di %s ditolak oleh pemilik.", roomName, propName),
+		Data: map[string]any{
+			"booking_id":  bookingID.String(),
+			"property_id": propID.String(),
+			"room_id":     roomID.String(),
+			"status":      StatusRejected,
+		},
+	}); err != nil {
 		return nil, err
 	}
 
@@ -424,16 +513,32 @@ func (r *postgresRepository) CancelTenantBooking(ctx context.Context, bookingID,
 		_ = tx.Rollback(txCtx)
 	}()
 
-	const lockQuery = `
-		SELECT tenant_id, status, start_date > CURRENT_DATE
-		FROM public.bookings
-		WHERE id = $1
-		FOR UPDATE
+	const cancelLockQuery = `
+		SELECT b.tenant_id, b.status, b.start_date > CURRENT_DATE, p.owner_id, p.id, p.name, r.id, r.name
+		FROM public.bookings b
+		JOIN public.rooms r ON r.id = b.room_id
+		JOIN public.properties p ON p.id = r.property_id
+		WHERE b.id = $1
+		FOR UPDATE OF b
 	`
 	var rowTenantID uuid.UUID
 	var currentStatus string
 	var isBeforeStart bool
-	err = tx.QueryRow(txCtx, lockQuery, bookingID).Scan(&rowTenantID, &currentStatus, &isBeforeStart)
+	var propOwnerID uuid.UUID
+	var propID uuid.UUID
+	var propName string
+	var roomID uuid.UUID
+	var roomName string
+	err = tx.QueryRow(txCtx, cancelLockQuery, bookingID).Scan(
+		&rowTenantID,
+		&currentStatus,
+		&isBeforeStart,
+		&propOwnerID,
+		&propID,
+		&propName,
+		&roomID,
+		&roomName,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrBookingNotFound
@@ -457,6 +562,21 @@ func (r *postgresRepository) CancelTenantBooking(ctx context.Context, bookingID,
 		WHERE id = $1
 	`
 	if _, err := tx.Exec(txCtx, cancelQuery, bookingID, tenantID, reason); err != nil {
+		return nil, err
+	}
+
+	if err := r.insertNotification(txCtx, tx, notifications.InsertParams{
+		UserID: propOwnerID,
+		Type:   notifications.TypeBookingCancelled,
+		Title:  "Pengajuan Sewa Dibatalkan",
+		Body:   fmt.Sprintf("Penyewa membatalkan pengajuan sewa untuk kamar %s di %s.", roomName, propName),
+		Data: map[string]any{
+			"booking_id":  bookingID.String(),
+			"property_id": propID.String(),
+			"room_id":     roomID.String(),
+			"status":      StatusCancelled,
+		},
+	}); err != nil {
 		return nil, err
 	}
 

@@ -8,6 +8,7 @@ import (
 	"github.com/dimzkuy/kostly/internal/modules/auth"
 	"github.com/dimzkuy/kostly/internal/modules/bookings"
 	"github.com/dimzkuy/kostly/internal/modules/facilities"
+	"github.com/dimzkuy/kostly/internal/modules/notifications"
 	"github.com/dimzkuy/kostly/internal/modules/properties"
 	"github.com/dimzkuy/kostly/internal/shared/response"
 	"github.com/dimzkuy/kostly/internal/storage"
@@ -100,6 +101,13 @@ func New(cfg *config.Config, pool *pgxpool.Pool, verifier middleware.TokenVerifi
 	ownerRoutes.GET("/bookings", bookingsHandler.ListOwner)
 	ownerRoutes.PATCH("/bookings/:id/approve", bookingsHandler.Approve)
 	ownerRoutes.PATCH("/bookings/:id/reject", bookingsHandler.Reject)
+
+	notificationsRepo := notifications.NewRepository(pool)
+	notificationsService := notifications.NewService(notificationsRepo)
+	notificationsHandler := notifications.NewHandler(notificationsService)
+	protected.GET("/notifications", notificationsHandler.List)
+	protected.PATCH("/notifications/read-all", notificationsHandler.MarkAllAsRead)
+	protected.PATCH("/notifications/:id/read", notificationsHandler.MarkAsRead)
 
 	return r
 }

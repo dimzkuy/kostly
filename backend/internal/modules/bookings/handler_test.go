@@ -13,6 +13,7 @@ import (
 
 	fbauth "firebase.google.com/go/v4/auth"
 	"github.com/dimzkuy/kostly/internal/middleware"
+	"github.com/dimzkuy/kostly/internal/modules/notifications"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -75,10 +76,12 @@ type mockRoomInfo struct {
 }
 
 type mockBookingsRepo struct {
-	mu       sync.Mutex
-	rooms    map[uuid.UUID]mockRoomInfo
-	tenants  map[uuid.UUID]string
-	bookings []BookingRecord
+	mu            sync.Mutex
+	rooms         map[uuid.UUID]mockRoomInfo
+	tenants       map[uuid.UUID]string
+	bookings      []BookingRecord
+	notifications []notifications.InsertParams
+	failNotif     bool
 }
 
 func datesOverlap(aStart, aEnd, bStart, bEnd time.Time) bool {
@@ -130,6 +133,21 @@ func (m *mockBookingsRepo) CreateBooking(_ context.Context, params CreateBooking
 		CreatedAt:            now,
 		UpdatedAt:            now,
 	}
+	if m.failNotif {
+		return nil, errors.New("simulated notification insert failure")
+	}
+	m.notifications = append(m.notifications, notifications.InsertParams{
+		UserID: rm.OwnerID,
+		Type:   notifications.TypeBookingCreated,
+		Title:  "Pengajuan Sewa Baru",
+		Body:   "Ada pengajuan sewa baru untuk kamar " + rm.RoomName + " di " + rm.PropertyName + ".",
+		Data: map[string]any{
+			"booking_id":  rec.ID.String(),
+			"property_id": rm.PropertyID.String(),
+			"room_id":     rm.ID.String(),
+			"status":      StatusPending,
+		},
+	})
 	m.bookings = append([]BookingRecord{rec}, m.bookings...)
 	cp := rec
 	return &cp, nil
@@ -186,11 +204,26 @@ func (m *mockBookingsRepo) ApproveOwnerBooking(_ context.Context, bookingID, own
 		}
 	}
 
+	if m.failNotif {
+		return nil, errors.New("simulated notification insert failure")
+	}
 	now := time.Now().UTC()
 	target.Status = StatusApproved
 	target.DecisionNote = decisionNote
 	target.DecidedAt = &now
 	target.UpdatedAt = now
+	m.notifications = append(m.notifications, notifications.InsertParams{
+		UserID: target.TenantID,
+		Type:   notifications.TypeBookingApproved,
+		Title:  "Pengajuan Sewa Disetujui",
+		Body:   "Pengajuan sewa Anda untuk kamar " + target.RoomName + " di " + target.PropertyName + " telah disetujui.",
+		Data: map[string]any{
+			"booking_id":  target.ID.String(),
+			"property_id": target.PropertyID.String(),
+			"room_id":     target.RoomID.String(),
+			"status":      StatusApproved,
+		},
+	})
 	cp := *target
 	return &cp, nil
 }
@@ -217,11 +250,26 @@ func (m *mockBookingsRepo) RejectOwnerBooking(_ context.Context, bookingID, owne
 		return nil, ErrInvalidStatusTransition
 	}
 
+	if m.failNotif {
+		return nil, errors.New("simulated notification insert failure")
+	}
 	now := time.Now().UTC()
 	target.Status = StatusRejected
 	target.DecisionNote = decisionNote
 	target.DecidedAt = &now
 	target.UpdatedAt = now
+	m.notifications = append(m.notifications, notifications.InsertParams{
+		UserID: target.TenantID,
+		Type:   notifications.TypeBookingRejected,
+		Title:  "Pengajuan Sewa Ditolak",
+		Body:   "Pengajuan sewa Anda untuk kamar " + target.RoomName + " di " + target.PropertyName + " ditolak oleh pemilik.",
+		Data: map[string]any{
+			"booking_id":  target.ID.String(),
+			"property_id": target.PropertyID.String(),
+			"room_id":     target.RoomID.String(),
+			"status":      StatusRejected,
+		},
+	})
 	cp := *target
 	return &cp, nil
 }
@@ -251,11 +299,26 @@ func (m *mockBookingsRepo) CancelTenantBooking(_ context.Context, bookingID, ten
 		return nil, ErrInvalidStatusTransition
 	}
 
+	if m.failNotif {
+		return nil, errors.New("simulated notification insert failure")
+	}
 	target.Status = StatusCancelled
 	target.CancelledBy = &tenantID
 	target.CancellationReason = reason
 	target.CancelledAt = &now
 	target.UpdatedAt = now
+	m.notifications = append(m.notifications, notifications.InsertParams{
+		UserID: target.PropertyOwnerID,
+		Type:   notifications.TypeBookingCancelled,
+		Title:  "Pengajuan Sewa Dibatalkan",
+		Body:   "Penyewa membatalkan pengajuan sewa untuk kamar " + target.RoomName + " di " + target.PropertyName + ".",
+		Data: map[string]any{
+			"booking_id":  target.ID.String(),
+			"property_id": target.PropertyID.String(),
+			"room_id":     target.RoomID.String(),
+			"status":      StatusCancelled,
+		},
+	})
 	cp := *target
 	return &cp, nil
 }
@@ -564,6 +627,135 @@ func TestBookingsModuleEndToEnd(t *testing.T) {
 		_ = json.Unmarshal(rec2.Body.Bytes(), &b2)
 		if rCan2 := doBookingReq(env.router, http.MethodPatch, "/api/v1/bookings/"+b2.Data.ID.String()+"/cancel", "tenant1-token", `{"cancellation_reason":"Pindah rencana"}`); rCan2.Code != http.StatusOK {
 			t.Fatalf("expected 200 cancel pending, got %d (body=%s)", rCan2.Code, rCan2.Body.String())
+		}
+	})
+}
+
+func TestBookingEventsCreateNotificationsAndRollback(t *testing.T) {
+	env := setupBookingTestEnv()
+
+	t.Run("all four booking events create expected notifications and failed mutations create none", func(t *testing.T) {
+		// 1. Create booking -> notifies OWNER
+		r1 := doBookingReq(env.router, http.MethodPost, "/api/v1/bookings", "tenant1-token",
+			`{"room_id":"`+env.room1ID.String()+`","start_date":"2027-09-01","duration_months":1}`)
+		if r1.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d", r1.Code)
+		}
+		var b1 struct {
+			Data BookingResponse `json:"data"`
+		}
+		_ = json.Unmarshal(r1.Body.Bytes(), &b1)
+
+		// Failed mutation (unauthorized tenant approve) -> no extra notification
+		rFail := doBookingReq(env.router, http.MethodPatch, "/api/v1/owner/bookings/"+b1.Data.ID.String()+"/approve", "tenant1-token", `{}`)
+		if rFail.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d", rFail.Code)
+		}
+
+		// 2. Approve booking -> notifies TENANT
+		rApp := doBookingReq(env.router, http.MethodPatch, "/api/v1/owner/bookings/"+b1.Data.ID.String()+"/approve", "owner1-token", `{}`)
+		if rApp.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rApp.Code)
+		}
+
+		// 3. Cancel approved booking -> notifies OWNER
+		rCan := doBookingReq(env.router, http.MethodPatch, "/api/v1/bookings/"+b1.Data.ID.String()+"/cancel", "tenant1-token", `{}`)
+		if rCan.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rCan.Code)
+		}
+
+		// 4. Create second booking and Reject -> notifies OWNER then TENANT
+		r2 := doBookingReq(env.router, http.MethodPost, "/api/v1/bookings", "tenant1-token",
+			`{"room_id":"`+env.room1ID.String()+`","start_date":"2027-10-01","duration_months":1}`)
+		if r2.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d", r2.Code)
+		}
+		var b2 struct {
+			Data BookingResponse `json:"data"`
+		}
+		_ = json.Unmarshal(r2.Body.Bytes(), &b2)
+
+		rRej := doBookingReq(env.router, http.MethodPatch, "/api/v1/owner/bookings/"+b2.Data.ID.String()+"/reject", "owner1-token", `{}`)
+		if rRej.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rRej.Code)
+		}
+
+		if len(env.repo.notifications) != 5 {
+			t.Fatalf("expected 5 notifications total, got %d", len(env.repo.notifications))
+		}
+		expected := []struct {
+			typ    string
+			userID uuid.UUID
+		}{
+			{notifications.TypeBookingCreated, env.owner1ID},
+			{notifications.TypeBookingApproved, env.tenant1ID},
+			{notifications.TypeBookingCancelled, env.owner1ID},
+			{notifications.TypeBookingCreated, env.owner1ID},
+			{notifications.TypeBookingRejected, env.tenant1ID},
+		}
+		for i, exp := range expected {
+			got := env.repo.notifications[i]
+			if got.Type != exp.typ || got.UserID != exp.userID {
+				t.Fatalf("notif[%d]: expected (%s, %s), got (%s, %s)", i, exp.typ, exp.userID, got.Type, got.UserID)
+			}
+		}
+	})
+
+	t.Run("notification insertion failure rolls back booking mutation", func(t *testing.T) {
+		beforeBookings := len(env.repo.bookings)
+		beforeNotifs := len(env.repo.notifications)
+		env.repo.failNotif = true
+		defer func() { env.repo.failNotif = false }()
+
+		rFail := doBookingReq(env.router, http.MethodPost, "/api/v1/bookings", "tenant1-token",
+			`{"room_id":"`+env.room1ID.String()+`","start_date":"2027-11-01","duration_months":1}`)
+		if rFail.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 when notification insert fails, got %d", rFail.Code)
+		}
+		if len(env.repo.bookings) != beforeBookings || len(env.repo.notifications) != beforeNotifs {
+			t.Fatalf("expected rollback with no persisted booking or notification")
+		}
+	})
+
+	t.Run("concurrent approvals do not create duplicate notifications", func(t *testing.T) {
+		rCreate := doBookingReq(env.router, http.MethodPost, "/api/v1/bookings", "tenant1-token",
+			`{"room_id":"`+env.room1ID.String()+`","start_date":"2027-12-01","duration_months":1}`)
+		if rCreate.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d", rCreate.Code)
+		}
+		var created struct {
+			Data BookingResponse `json:"data"`
+		}
+		_ = json.Unmarshal(rCreate.Body.Bytes(), &created)
+
+		beforeNotifs := len(env.repo.notifications)
+		var wg sync.WaitGroup
+		codes := make(chan int, 2)
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec := doBookingReq(env.router, http.MethodPatch, "/api/v1/owner/bookings/"+created.Data.ID.String()+"/approve", "owner1-token", `{}`)
+				codes <- rec.Code
+			}()
+		}
+		wg.Wait()
+		close(codes)
+
+		okCount := 0
+		conflictCount := 0
+		for c := range codes {
+			if c == http.StatusOK {
+				okCount++
+			} else if c == http.StatusConflict {
+				conflictCount++
+			}
+		}
+		if okCount != 1 || conflictCount != 1 {
+			t.Fatalf("expected 1 OK and 1 Conflict, got ok=%d conflict=%d", okCount, conflictCount)
+		}
+		if len(env.repo.notifications)-beforeNotifs != 1 {
+			t.Fatalf("expected exactly 1 approval notification, got %d", len(env.repo.notifications)-beforeNotifs)
 		}
 	})
 }

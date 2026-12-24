@@ -1,14 +1,57 @@
 import React, { useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppIcon } from '@/components/ui/app-icon';
+import type { AppIconName } from '@/components/ui/app-icon.types';
 import { ROUTES } from '@/constants/routes';
 import { Palette } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { useResponsive } from '@/hooks/use-responsive';
+import { ApiError } from '@/lib/api';
+import type { NotificationItem } from '@/types/kostly';
+
+function formatNotifTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getNotifVisual(type: string): { icon: AppIconName; bg: string; color: string } {
+  switch (type) {
+    case 'BOOKING_APPROVED':
+      return {
+        icon: 'check-circle',
+        bg: Palette.semantic.success50,
+        color: Palette.semantic.success600,
+      };
+    case 'BOOKING_REJECTED':
+      return {
+        icon: 'close-circle',
+        bg: Palette.semantic.danger50,
+        color: Palette.semantic.danger600,
+      };
+    case 'BOOKING_CANCELLED':
+      return {
+        icon: 'error-outline',
+        bg: Palette.semantic.warning50,
+        color: Palette.semantic.warning600,
+      };
+    default:
+      return {
+        icon: 'receipt',
+        bg: Palette.primary[50],
+        color: Palette.primary[600],
+      };
+  }
+}
 
 interface TabHeaderProps {
   title: string;
@@ -18,8 +61,21 @@ export function TabHeader({ title }: TabHeaderProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { isMobile } = useResponsive();
-  const { user, unreadNotifications, clearUnreadNotifications, refreshProfile } = useApp();
+  const {
+    user,
+    notifications,
+    unreadNotifications,
+    isNotificationsLoading,
+    notificationsError,
+    refreshNotifications,
+    markNotificationAsRead,
+    markAllNotificationsAsRead,
+    refreshProfile,
+  } = useApp();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [busyNotifId, setBusyNotifId] = useState<string | null>(null);
+  const [notifActionError, setNotifActionError] = useState<string | null>(null);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const refreshedForUrlRef = useRef<string | null>(null);
 
@@ -45,8 +101,9 @@ export function TabHeader({ title }: TabHeaderProps) {
             <Pressable
               accessibilityLabel="Notifikasi"
               onPress={() => {
+                setNotifActionError(null);
                 setNotifOpen(true);
-                clearUnreadNotifications();
+                void refreshNotifications();
               }}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
               <AppIcon name="notifications-outline" size={22} color={Palette.neutral[700]} />
@@ -86,20 +143,136 @@ export function TabHeader({ title }: TabHeaderProps) {
         animationType="fade"
         onRequestClose={() => setNotifOpen(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setNotifOpen(false)}>
-          <Pressable style={styles.notifCard} onPress={() => {}}>
+          <Pressable style={styles.notifCard} onPress={() => { }}>
             <View style={styles.notifHeader}>
               <Text style={styles.notifTitle}>Notifikasi Terbaru</Text>
-              <Pressable onPress={() => setNotifOpen(false)}>
-                <AppIcon name="close" size={20} color={Palette.neutral[500]} />
-              </Pressable>
+              <View style={styles.notifHeaderActions}>
+                {unreadNotifications > 0 ? (
+                  <Pressable
+                    disabled={markingAllRead}
+                    onPress={async () => {
+                      if (markingAllRead) return;
+                      setNotifActionError(null);
+                      setMarkingAllRead(true);
+                      try {
+                        await markAllNotificationsAsRead();
+                      } catch (err) {
+                        setNotifActionError(
+                          err instanceof ApiError
+                            ? err.message
+                            : 'Gagal menandai semua notifikasi sebagai dibaca.'
+                        );
+                      } finally {
+                        setMarkingAllRead(false);
+                      }
+                    }}
+                    style={({ pressed }) => [
+                      styles.markAllBtn,
+                      (pressed || markingAllRead) && styles.pressed,
+                    ]}>
+                    {markingAllRead ? (
+                      <ActivityIndicator size="small" color={Palette.primary[600]} />
+                    ) : (
+                      <Text style={styles.markAllText}>Tandai semua dibaca</Text>
+                    )}
+                  </Pressable>
+                ) : null}
+                <Pressable onPress={() => setNotifOpen(false)}>
+                  <AppIcon name="close" size={20} color={Palette.neutral[500]} />
+                </Pressable>
+              </View>
             </View>
-            <View style={styles.notifEmpty}>
-              <AppIcon name="notifications-outline" size={28} color={Palette.neutral[400]} />
-              <Text style={styles.notifEmptyTitle}>Belum ada notifikasi baru</Text>
-              <Text style={styles.notifEmptyBody}>
-                Pembaruan status booking dan pengingat penting akan muncul di sini.
-              </Text>
-            </View>
+
+            {notifActionError ? (
+              <View style={styles.notifActionError}>
+                <AppIcon name="error-outline" size={16} color={Palette.semantic.danger600} />
+                <Text style={styles.notifActionErrorText}>{notifActionError}</Text>
+              </View>
+            ) : null}
+
+            {isNotificationsLoading && notifications.length === 0 ? (
+              <View style={styles.notifEmpty}>
+                <ActivityIndicator size="small" color={Palette.primary[600]} />
+                <Text style={styles.notifEmptyBody}>Memuat notifikasi...</Text>
+              </View>
+            ) : notificationsError && notifications.length === 0 ? (
+              <View style={styles.notifEmpty}>
+                <AppIcon name="error-outline" size={26} color={Palette.semantic.danger600} />
+                <Text style={styles.notifEmptyTitle}>Gagal memuat notifikasi</Text>
+                <Text style={styles.notifEmptyBody}>{notificationsError}</Text>
+                <Pressable
+                  onPress={() => void refreshNotifications()}
+                  style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}>
+                  <Text style={styles.retryBtnText}>Coba Lagi</Text>
+                </Pressable>
+              </View>
+            ) : notifications.length === 0 ? (
+              <View style={styles.notifEmpty}>
+                <AppIcon name="notifications-outline" size={28} color={Palette.neutral[400]} />
+                <Text style={styles.notifEmptyTitle}>Belum ada notifikasi baru</Text>
+                <Text style={styles.notifEmptyBody}>
+                  Pembaruan status booking dan pengingat penting akan muncul di sini.
+                </Text>
+              </View>
+            ) : (
+              <ScrollView
+                style={styles.notifScroll}
+                contentContainerStyle={styles.notifList}
+                showsVerticalScrollIndicator={false}>
+                {notifications.map((item: NotificationItem) => {
+                  const visual = getNotifVisual(item.type);
+                  const isBusy = busyNotifId === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      disabled={isBusy}
+                      onPress={async () => {
+                        setNotifActionError(null);
+                        if (!item.isRead) {
+                          setBusyNotifId(item.id);
+                          try {
+                            await markNotificationAsRead(item.id);
+                          } catch (err) {
+                            setNotifActionError(
+                              err instanceof ApiError
+                                ? err.message
+                                : 'Gagal menandai notifikasi sebagai dibaca.'
+                            );
+                            return;
+                          } finally {
+                            setBusyNotifId(null);
+                          }
+                        }
+                        setNotifOpen(false);
+                        if (item.bookingId) {
+                          router.push(ROUTES.bookings);
+                        }
+                      }}
+                      style={({ pressed }) => [
+                        styles.notifItem,
+                        !item.isRead && styles.notifItemUnread,
+                        (pressed || isBusy) && styles.pressed,
+                      ]}>
+                      <View style={[styles.notifIcon, { backgroundColor: visual.bg }]}>
+                        <AppIcon name={visual.icon} size={17} color={visual.color} />
+                      </View>
+                      <View style={styles.notifTextWrap}>
+                        <View style={styles.notifItemHeader}>
+                          <Text style={styles.notifItemTitle} numberOfLines={1}>
+                            {item.title}
+                          </Text>
+                          {!item.isRead ? <View style={styles.notifItemDot} /> : null}
+                        </View>
+                        <Text style={styles.notifItemBody}>{item.body}</Text>
+                        <Text style={styles.notifItemTime}>
+                          {formatNotifTimestamp(item.createdAt)}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
           </Pressable>
         </Pressable>
       </Modal>
@@ -382,5 +555,79 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     fontFamily: 'Inter_400Regular',
     color: Palette.neutral[600],
+  },
+  notifHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  markAllBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: Palette.primary[50],
+  },
+  markAllText: {
+    fontSize: 11,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: Palette.primary[600],
+  },
+  notifActionError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Palette.semantic.danger50,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  notifActionErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: 'Inter_500Medium',
+    color: Palette.semantic.danger600,
+  },
+  retryBtn: {
+    marginTop: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: Palette.primary[600],
+  },
+  retryBtnText: {
+    fontSize: 12,
+    fontFamily: 'Inter_600SemiBold',
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  notifScroll: {
+    maxHeight: 340,
+  },
+  notifList: {
+    gap: 8,
+  },
+  notifItemUnread: {
+    backgroundColor: Palette.primary[50],
+    borderWidth: 1,
+    borderColor: Palette.primary[100],
+  },
+  notifItemHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  notifItemDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: Palette.primary[600],
+  },
+  notifItemTime: {
+    marginTop: 2,
+    fontSize: 11,
+    fontFamily: 'Inter_400Regular',
+    color: Palette.neutral[400],
   },
 });

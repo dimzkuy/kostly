@@ -6,11 +6,14 @@ import type {
   BackendBookingListResponse,
   BackendBookingResponse,
   BackendMeProfile,
+  BackendNotificationDTO,
+  BackendNotificationListResponse,
   BackendPropertyListResponse,
   BackendPropertyResponse,
   BookingItem,
   FacilityItem,
   KostGenderType,
+  NotificationItem,
   PropertyItem,
   PropertyStatus,
   RoomStatus,
@@ -720,5 +723,58 @@ export function mapBackendBookingToItem(b: BackendBookingResponse): BookingItem 
     status: b.status,
     createdAt: b.created_at,
     decisionNote: b.decision_note ?? undefined,
+  };
+}
+
+export function getNotifications(
+  limit = 20,
+  offset = 0,
+  signal?: AbortSignal
+): Promise<BackendNotificationListResponse> {
+  const qs = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiRequest<BackendNotificationListResponse>(`/notifications?${qs.toString()}`, {
+    method: 'GET',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function markNotificationRead(
+  id: string,
+  signal?: AbortSignal
+): Promise<BackendNotificationDTO> {
+  return apiRequest<BackendNotificationDTO>(`/notifications/${encodeURIComponent(id)}/read`, {
+    method: 'PATCH',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function markAllNotificationsRead(
+  signal?: AbortSignal
+): Promise<{ updated_count: number }> {
+  return apiRequest<{ updated_count: number }>('/notifications/read-all', {
+    method: 'PATCH',
+    signal,
+    requiresAuth: true,
+  });
+}
+
+export function mapBackendNotificationToItem(n: BackendNotificationDTO): NotificationItem {
+  return {
+    id: n.id,
+    type: n.type,
+    title: n.title,
+    body: n.body,
+    bookingId: n.data?.booking_id,
+    propertyId: n.data?.property_id,
+    roomId: n.data?.room_id,
+    status: n.data?.status,
+    isRead: n.is_read,
+    readAt: n.read_at ?? null,
+    createdAt: n.created_at,
   };
 }

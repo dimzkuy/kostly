@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 
 import {
@@ -9,12 +9,16 @@ import {
   createBooking as createBookingApi,
   deleteAvatar as deleteAvatarApi,
   getMe,
+  getNotifications,
   getOwnerBookings,
   getOwnerProperties,
   getProperties,
   getTenantBookings,
   mapBackendBookingToItem,
+  mapBackendNotificationToItem,
   mapBackendPropertyToItem,
+  markAllNotificationsRead,
+  markNotificationRead,
   rejectOwnerBooking,
   updateMe,
   uploadAvatar as uploadAvatarApi,
@@ -29,6 +33,7 @@ import {
 import type {
   BackendMeProfile,
   BookingItem,
+  NotificationItem,
   PropertyItem,
   UserProfile,
   UserRole,
@@ -82,7 +87,13 @@ interface AppContextValue {
   isBookingsLoading: boolean;
   bookingsError: string | null;
   refreshBookings: () => Promise<void>;
+  notifications: NotificationItem[];
   unreadNotifications: number;
+  isNotificationsLoading: boolean;
+  notificationsError: string | null;
+  refreshNotifications: () => Promise<void>;
+  markNotificationAsRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsAsRead: () => Promise<void>;
   logout: () => Promise<void>;
   switchDemoRole: (role: UserRole) => void;
   updateProfile: (params: { fullName: string; email: string; phone: string }) => Promise<void>;
@@ -99,7 +110,6 @@ interface AppContextValue {
   addOwnerProperty: (property: PropertyItem) => void;
   updateOwnerProperty: (property: PropertyItem) => void;
   removeOwnerProperty: (propertyId: string) => void;
-  clearUnreadNotifications: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -130,7 +140,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [bookings, setBookings] = useState<BookingItem[]>([]);
   const [isBookingsLoading, setIsBookingsLoading] = useState<boolean>(false);
   const [bookingsError, setBookingsError] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [isNotificationsLoading, setIsNotificationsLoading] = useState<boolean>(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
 
   const profileRequestIdRef = useRef(0);
   const authSeqRef = useRef(0);
@@ -143,6 +156,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const expectedLoginRoleRef = useRef<UserRole | null>(null);
   const propertiesRequestIdRef = useRef(0);
   const bookingsRequestIdRef = useRef(0);
+  const notificationsRequestIdRef = useRef(0);
+  const notificationsInFlightRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     isProvisioningPendingRef.current = isProvisioningPending;
@@ -549,6 +564,146 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await fetchBookings();
   }, [fetchBookings]);
 
+  const fetchNotifications = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const currentUser = firebaseAuth.currentUser;
+      if (!currentUser || !currentUser.emailVerified || !profile) {
+        return;
+      }
+      if (notificationsInFlightRef.current) {
+        return notificationsInFlightRef.current;
+      }
+
+      const requestId = ++notificationsRequestIdRef.current;
+      const targetUid = currentUser.uid;
+      if (!options?.silent) {
+        setIsNotificationsLoading(true);
+        setNotificationsError(null);
+      }
+
+      const execute = async () => {
+        try {
+          const res = await getNotifications(20, 0);
+          if (
+            requestId !== notificationsRequestIdRef.current ||
+            firebaseAuth.currentUser?.uid !== targetUid
+          ) {
+            return;
+          }
+          setNotifications(res.items.map(mapBackendNotificationToItem));
+          setUnreadNotifications(res.unread_count);
+          setNotificationsError(null);
+        } catch (err) {
+          if (
+            requestId !== notificationsRequestIdRef.current ||
+            firebaseAuth.currentUser?.uid !== targetUid
+          ) {
+            return;
+          }
+          if (!options?.silent) {
+            setNotificationsError(
+              err instanceof ApiError
+                ? err.message
+                : 'Gagal memuat notifikasi dari server. Silakan coba lagi.'
+            );
+          }
+        } finally {
+          if (notificationsInFlightRef.current === runPromise) {
+            notificationsInFlightRef.current = null;
+          }
+          if (
+            requestId === notificationsRequestIdRef.current &&
+            firebaseAuth.currentUser?.uid === targetUid &&
+            !options?.silent
+          ) {
+            setIsNotificationsLoading(false);
+          }
+        }
+      };
+
+      const runPromise = execute();
+      notificationsInFlightRef.current = runPromise;
+      return runPromise;
+    },
+    [profile]
+  );
+
+  useEffect(() => {
+    if (Platform.OS === 'web' && typeof window === 'undefined') {
+      return;
+    }
+
+    if (!firebaseUser || !profile || emailVerificationRequired) {
+      notificationsRequestIdRef.current += 1;
+      notificationsInFlightRef.current = null;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void fetchNotifications();
+    }, 0);
+
+    const intervalId = setInterval(() => {
+      if (Platform.OS === 'web') {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          return;
+        }
+      } else if (AppState.currentState !== 'active') {
+        return;
+      }
+      void fetchNotifications({ silent: true });
+    }, 45_000);
+
+    const appStateSub =
+      Platform.OS === 'web'
+        ? null
+        : AppState.addEventListener('change', (nextState) => {
+          if (nextState === 'active') {
+            void fetchNotifications({ silent: true });
+          }
+        });
+
+    return () => {
+      clearTimeout(timer);
+      clearInterval(intervalId);
+      appStateSub?.remove();
+    };
+  }, [firebaseUser, profile, emailVerificationRequired, fetchNotifications]);
+
+  const effectiveNotifications = useMemo(
+    () => (firebaseUser && profile && !emailVerificationRequired ? notifications : []),
+    [firebaseUser, profile, emailVerificationRequired, notifications]
+  );
+
+  const effectiveUnreadNotifications = useMemo(
+    () => (firebaseUser && profile && !emailVerificationRequired ? unreadNotifications : 0),
+    [firebaseUser, profile, emailVerificationRequired, unreadNotifications]
+  );
+
+  const refreshNotifications = useCallback(async () => {
+    await fetchNotifications();
+  }, [fetchNotifications]);
+
+  const markNotificationAsRead = useCallback(
+    async (notificationId: string) => {
+      const updated = await markNotificationRead(notificationId);
+      const mapped = mapBackendNotificationToItem(updated);
+      setNotifications((prev) => prev.map((n) => (n.id === mapped.id ? mapped : n)));
+      await fetchNotifications({ silent: true });
+    },
+    [fetchNotifications]
+  );
+
+  const markAllNotificationsAsRead = useCallback(async () => {
+    await markAllNotificationsRead();
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) =>
+      prev.map((n) => (n.isRead ? n : { ...n, isRead: true, readAt: n.readAt ?? nowIso }))
+    );
+    setUnreadNotifications(0);
+    await fetchNotifications({ silent: true });
+  }, [fetchNotifications]);
+
   const user = useMemo<UserProfile>(() => {
     if (!profile) {
       return mockUser;
@@ -597,10 +752,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isBookingsLoading,
       bookingsError,
       refreshBookings,
-      unreadNotifications,
+      notifications: effectiveNotifications,
+      unreadNotifications: effectiveUnreadNotifications,
+      isNotificationsLoading,
+      notificationsError,
+      refreshNotifications,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
       logout: async () => {
         profileRequestIdRef.current += 1;
         authSeqRef.current += 1;
+        notificationsRequestIdRef.current += 1;
+        notificationsInFlightRef.current = null;
         setProvisioningPending(false);
         clearLoginRoleValidation();
         await clearRecoveryMarker();
@@ -617,6 +780,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setBookings([]);
           setBookingsError(null);
           setIsBookingsLoading(false);
+          setNotifications([]);
+          setUnreadNotifications(0);
+          setNotificationsError(null);
+          setIsNotificationsLoading(false);
           setEmailVerificationRequired(false);
           setProfileError(null);
           setIsProfileLoading(false);
@@ -685,6 +852,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         const mapped = mapBackendBookingToItem(created);
         setBookings((prev) => [mapped, ...prev]);
+        void fetchNotifications({ silent: true });
         return mapped;
       },
       updateBookingStatus: async (bookingId, status, note) => {
@@ -700,6 +868,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         const mapped = mapBackendBookingToItem(updated);
         setBookings((prev) => prev.map((b) => (b.id === bookingId ? mapped : b)));
+        void fetchNotifications({ silent: true });
       },
       addOwnerProperty: (property) => {
         setProperties((prev) => [property, ...prev]);
@@ -709,9 +878,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
       removeOwnerProperty: (propertyId) => {
         setProperties((prev) => prev.filter((p) => p.id !== propertyId));
-      },
-      clearUnreadNotifications: () => {
-        setUnreadNotifications(0);
       },
     }),
     [
@@ -744,7 +910,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isBookingsLoading,
       bookingsError,
       refreshBookings,
-      unreadNotifications,
+      effectiveNotifications,
+      effectiveUnreadNotifications,
+      isNotificationsLoading,
+      notificationsError,
+      refreshNotifications,
+      markNotificationAsRead,
+      markAllNotificationsAsRead,
+      fetchNotifications,
     ]
   );
 
