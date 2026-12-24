@@ -46,6 +46,11 @@ const GUEST_FALLBACK_USER: UserProfile = {
 
 export type ProfileSyncStatus = 'verified' | 'unverified' | 'error';
 
+export interface ProfileSyncResult {
+  status: ProfileSyncStatus;
+  profile: BackendMeProfile | null;
+}
+
 interface AppContextValue {
   user: UserProfile;
   profile: BackendMeProfile | null;
@@ -55,10 +60,14 @@ interface AppContextValue {
   isProfileLoading: boolean;
   isProvisioningPending: boolean;
   setProvisioningPending: (pending: boolean) => void;
+  isLoginRoleValidationPending: boolean;
+  beginLoginRoleValidation: (expectedRole: UserRole) => void;
+  clearLoginRoleValidation: () => void;
   isPasswordRecovery: boolean;
   emailVerificationRequired: boolean;
   profileError: string | null;
   refreshProfile: () => Promise<ProfileSyncStatus>;
+  refreshProfileDetailed: () => Promise<ProfileSyncResult>;
   activatePasswordRecovery: () => Promise<void>;
   clearPasswordRecovery: () => Promise<void>;
   properties: PropertyItem[];
@@ -107,6 +116,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
   const [isProvisioningPending, setProvisioningPending] = useState<boolean>(false);
+  const [isLoginRoleValidationPending, setIsLoginRoleValidationPending] = useState<boolean>(false);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [profile, setProfile] = useState<BackendMeProfile | null>(null);
   const [isProfileLoading, setIsProfileLoading] = useState<boolean>(false);
@@ -126,9 +136,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const authSeqRef = useRef(0);
   const inFlightProfileSyncRef = useRef<{
     uid: string;
-    promise: Promise<ProfileSyncStatus>;
+    promise: Promise<ProfileSyncResult>;
   } | null>(null);
   const isProvisioningPendingRef = useRef(false);
+  const isLoginRoleValidationPendingRef = useRef(false);
+  const expectedLoginRoleRef = useRef<UserRole | null>(null);
   const propertiesRequestIdRef = useRef(0);
   const bookingsRequestIdRef = useRef(0);
 
@@ -136,102 +148,145 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isProvisioningPendingRef.current = isProvisioningPending;
   }, [isProvisioningPending]);
 
+  const beginLoginRoleValidation = useCallback((expectedRole: UserRole) => {
+    expectedLoginRoleRef.current = expectedRole;
+    isLoginRoleValidationPendingRef.current = true;
+    setIsLoginRoleValidationPending(true);
+  }, []);
+
+  const clearLoginRoleValidation = useCallback(() => {
+    expectedLoginRoleRef.current = null;
+    isLoginRoleValidationPendingRef.current = false;
+    setIsLoginRoleValidationPending(false);
+  }, []);
+
   const isTransientProfileError = (err: unknown): boolean => {
     if (!(err instanceof ApiError)) return false;
     return err.kind === 'network' || (err.kind === 'http' && err.status >= 500);
   };
 
-  const fetchBackendProfile = useCallback(async (signal?: AbortSignal): Promise<ProfileSyncStatus> => {
-    const currentUser = firebaseAuth.currentUser;
-    if (!currentUser) {
-      setProfile(null);
-      setEmailVerificationRequired(false);
-      setIsProfileLoading(false);
-      return 'error';
-    }
-
-    if (!currentUser.emailVerified) {
-      setProfile(null);
-      setEmailVerificationRequired(true);
-      setProfileError(null);
-      setIsProfileLoading(false);
-      return 'unverified';
-    }
-
-    if (inFlightProfileSyncRef.current && inFlightProfileSyncRef.current.uid === currentUser.uid) {
-      return inFlightProfileSyncRef.current.promise;
-    }
-
-    const requestId = ++profileRequestIdRef.current;
-    setIsProfileLoading(true);
-    setProfileError(null);
-
-    const runSync = async (): Promise<ProfileSyncStatus> => {
-      try {
-        let me: BackendMeProfile;
-        try {
-          me = await getMe(signal);
-        } catch (firstErr) {
-          if (signal?.aborted || requestId !== profileRequestIdRef.current) {
-            return inFlightProfileSyncRef.current?.promise ?? 'error';
-          }
-          if (isTransientProfileError(firstErr)) {
-            me = await getMe(signal);
-          } else {
-            throw firstErr;
-          }
-        }
-
-        if (signal?.aborted || requestId !== profileRequestIdRef.current) {
-          return inFlightProfileSyncRef.current?.promise ?? 'error';
-        }
-        setProfile(me);
-        const needsVerification = !me.email_verified;
-        setEmailVerificationRequired(needsVerification);
-        setProfileError(null);
-        return needsVerification ? 'unverified' : 'verified';
-      } catch (err) {
-        if (signal?.aborted) return 'error';
-        if (err instanceof DOMException && err.name === 'AbortError') return 'error';
-        if (requestId !== profileRequestIdRef.current) {
-          return inFlightProfileSyncRef.current?.promise ?? 'error';
-        }
-
-        if (err instanceof ApiError) {
-          if (err.kind === 'unauthorized') {
-            setProfile(null);
-            setEmailVerificationRequired(false);
-            setProfileError(err.message);
-            return 'error';
-          }
-          if (err.status === 403 && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
-            setProfile(null);
-            setEmailVerificationRequired(true);
-            setProfileError(null);
-            return 'unverified';
-          }
-          setProfile(null);
-          setProfileError(err.message);
-          return 'error';
-        }
-
+  const fetchBackendProfileDetailed = useCallback(
+    async (signal?: AbortSignal): Promise<ProfileSyncResult> => {
+      const currentUser = firebaseAuth.currentUser;
+      if (!currentUser) {
         setProfile(null);
-        setProfileError('Gagal memuat profil akun dari server. Silakan coba lagi.');
-        return 'error';
-      } finally {
-        if (inFlightProfileSyncRef.current?.promise === syncPromise) {
-          inFlightProfileSyncRef.current = null;
-        }
-        if (!signal?.aborted && requestId === profileRequestIdRef.current) {
-          setIsProfileLoading(false);
-        }
+        setEmailVerificationRequired(false);
+        setIsProfileLoading(false);
+        return { status: 'error', profile: null };
       }
-    };
 
-    const syncPromise = runSync();
-    inFlightProfileSyncRef.current = { uid: currentUser.uid, promise: syncPromise };
-    return syncPromise;
-  }, []);
+      if (!currentUser.emailVerified) {
+        setProfile(null);
+        setEmailVerificationRequired(true);
+        setProfileError(null);
+        setIsProfileLoading(false);
+        return { status: 'unverified', profile: null };
+      }
+
+      if (inFlightProfileSyncRef.current && inFlightProfileSyncRef.current.uid === currentUser.uid) {
+        return inFlightProfileSyncRef.current.promise;
+      }
+
+      const requestId = ++profileRequestIdRef.current;
+      setIsProfileLoading(true);
+      setProfileError(null);
+
+      const runSync = async (): Promise<ProfileSyncResult> => {
+        try {
+          let me: BackendMeProfile;
+          try {
+            me = await getMe(signal);
+          } catch (firstErr) {
+            if (signal?.aborted || requestId !== profileRequestIdRef.current) {
+              return (
+                (await inFlightProfileSyncRef.current?.promise) ?? {
+                  status: 'error',
+                  profile: null,
+                }
+              );
+            }
+            if (isTransientProfileError(firstErr)) {
+              me = await getMe(signal);
+            } else {
+              throw firstErr;
+            }
+          }
+
+          if (signal?.aborted || requestId !== profileRequestIdRef.current) {
+            return (
+              (await inFlightProfileSyncRef.current?.promise) ?? {
+                status: 'error',
+                profile: null,
+              }
+            );
+          }
+          setProfile(me);
+          const needsVerification = !me.email_verified;
+          setEmailVerificationRequired(needsVerification);
+          setProfileError(null);
+          return {
+            status: needsVerification ? 'unverified' : 'verified',
+            profile: me,
+          };
+        } catch (err) {
+          if (signal?.aborted) return { status: 'error', profile: null };
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return { status: 'error', profile: null };
+          }
+          if (requestId !== profileRequestIdRef.current) {
+            return (
+              (await inFlightProfileSyncRef.current?.promise) ?? {
+                status: 'error',
+                profile: null,
+              }
+            );
+          }
+
+          if (err instanceof ApiError) {
+            if (err.kind === 'unauthorized') {
+              setProfile(null);
+              setEmailVerificationRequired(false);
+              setProfileError(err.message);
+              return { status: 'error', profile: null };
+            }
+            if (err.status === 403 && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
+              setProfile(null);
+              setEmailVerificationRequired(true);
+              setProfileError(null);
+              return { status: 'unverified', profile: null };
+            }
+            setProfile(null);
+            setProfileError(err.message);
+            return { status: 'error', profile: null };
+          }
+
+          setProfile(null);
+          setProfileError('Gagal memuat profil akun dari server. Silakan coba lagi.');
+          return { status: 'error', profile: null };
+        } finally {
+          if (inFlightProfileSyncRef.current?.promise === syncPromise) {
+            inFlightProfileSyncRef.current = null;
+          }
+          if (!signal?.aborted && requestId === profileRequestIdRef.current) {
+            setIsProfileLoading(false);
+          }
+        }
+      };
+
+      const syncPromise = runSync();
+      inFlightProfileSyncRef.current = { uid: currentUser.uid, promise: syncPromise };
+      return syncPromise;
+    },
+    []
+  );
+
+  const fetchBackendProfile = useCallback(
+    async (signal?: AbortSignal): Promise<ProfileSyncStatus> => {
+      const result = await fetchBackendProfileDetailed(signal);
+      return result.status;
+    },
+    [fetchBackendProfileDetailed]
+  );
 
   const clearProfileState = useCallback(() => {
     profileRequestIdRef.current += 1;
@@ -275,7 +330,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!mounted || seq !== authSeqRef.current) return;
 
         setIsPasswordRecovery(hasValidMarker);
-        if (!isProvisioningPendingRef.current) {
+        if (!isProvisioningPendingRef.current && !isLoginRoleValidationPendingRef.current) {
           if (!nextUser.emailVerified) {
             setProfile(null);
             setEmailVerificationRequired(true);
@@ -307,7 +362,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (!firebaseUid || !firebaseEmailVerified || isProvisioningPending) {
+    if (!firebaseUid || !firebaseEmailVerified || isProvisioningPending || isLoginRoleValidationPending) {
       return;
     }
 
@@ -320,11 +375,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       controller.abort();
     };
-  }, [firebaseUid, firebaseEmailVerified, isProvisioningPending, fetchBackendProfile]);
+  }, [firebaseUid, firebaseEmailVerified, isProvisioningPending, isLoginRoleValidationPending, fetchBackendProfile]);
 
-  const refreshProfile = useCallback(async (): Promise<ProfileSyncStatus> => {
+  const refreshProfileDetailed = useCallback(async (): Promise<ProfileSyncResult> => {
     const currentUser = firebaseAuth.currentUser;
-    if (!currentUser) return 'error';
+    if (!currentUser) return { status: 'error', profile: null };
 
     setIsProfileLoading(true);
     setProfileError(null);
@@ -338,14 +393,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       setIsProfileLoading(false);
       setProfileError('Gagal menyegarkan status verifikasi dari Firebase. Periksa koneksi internet Anda.');
-      return 'error';
+      return { status: 'error', profile: null };
     }
 
     // Clear any stale in-flight check started before reload/getIdToken(true)
     // so GET /api/v1/me uses the newly refreshed token claims.
     inFlightProfileSyncRef.current = null;
-    return fetchBackendProfile();
-  }, [fetchBackendProfile]);
+    return fetchBackendProfileDetailed();
+  }, [fetchBackendProfileDetailed]);
+
+  const refreshProfile = useCallback(async (): Promise<ProfileSyncStatus> => {
+    const result = await refreshProfileDetailed();
+    return result.status;
+  }, [refreshProfileDetailed]);
 
   const activatePasswordRecovery = useCallback(async () => {
     const targetUserId = firebaseAuth.currentUser?.uid;
@@ -515,10 +575,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isProfileLoading,
       isProvisioningPending,
       setProvisioningPending,
+      isLoginRoleValidationPending,
+      beginLoginRoleValidation,
+      clearLoginRoleValidation,
       isPasswordRecovery,
       emailVerificationRequired,
       profileError,
       refreshProfile,
+      refreshProfileDetailed,
       activatePasswordRecovery,
       clearPasswordRecovery,
       properties: effectiveProperties,
@@ -538,6 +602,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         profileRequestIdRef.current += 1;
         authSeqRef.current += 1;
         setProvisioningPending(false);
+        clearLoginRoleValidation();
         await clearRecoveryMarker();
         setIsPasswordRecovery(false);
         try {
@@ -657,10 +722,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isAuthLoading,
       isProfileLoading,
       isProvisioningPending,
+      isLoginRoleValidationPending,
+      beginLoginRoleValidation,
+      clearLoginRoleValidation,
       isPasswordRecovery,
       emailVerificationRequired,
       profileError,
       refreshProfile,
+      refreshProfileDetailed,
       activatePasswordRecovery,
       clearPasswordRecovery,
       effectiveProperties,

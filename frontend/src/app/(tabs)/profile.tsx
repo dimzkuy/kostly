@@ -489,9 +489,9 @@ export default function ProfilSayaScreen() {
         confirmLabel="Keluar"
         destructive
         onCancel={() => setLogoutConfirmOpen(false)}
-        onConfirm={() => {
+        onConfirm={async () => {
           setLogoutConfirmOpen(false);
-          logout();
+          await logout();
           router.replace('/login');
         }}
       />

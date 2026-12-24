@@ -34,6 +34,29 @@ function getFirebaseErrorCode(err: unknown): string {
     : '';
 }
 
+function maskEmailForLog(email: string | null | undefined): string {
+  if (!email) return 'unknown';
+  const atIndex = email.indexOf('@');
+  if (atIndex <= 0) return '***';
+  const local = email.slice(0, atIndex);
+  const domain = email.slice(atIndex + 1);
+  return `${local[0]}***@${domain}`;
+}
+
+function logChangePasswordDiagnostic(
+  stage: string,
+  details: { uid?: string; email?: string | null; projectId?: string; errorCode?: string }
+) {
+  if (!__DEV__) return;
+  console.info('[ChangePassword]', {
+    stage,
+    uid: details.uid ?? 'unknown',
+    email: maskEmailForLog(details.email),
+    projectId: details.projectId ?? 'unknown',
+    ...(details.errorCode ? { errorCode: details.errorCode } : {}),
+  });
+}
+
 export default function ChangePasswordScreen() {
   const router = useRouter();
   const { firebaseUser } = useApp();
@@ -87,11 +110,30 @@ export default function ChangePasswordScreen() {
       return;
     }
 
+    const projectId = firebaseAuth.app.options.projectId;
     setSubmitting(true);
+    let currentStage = 'reauthenticate';
     try {
+      logChangePasswordDiagnostic('start', {
+        uid: activeUser.uid,
+        email: activeUser.email,
+        projectId,
+      });
       const credential = EmailAuthProvider.credential(activeUser.email, currentPassword);
-      await reauthenticateWithCredential(activeUser, credential);
-      await updatePassword(activeUser, newPassword);
+      const reauthResult = await reauthenticateWithCredential(activeUser, credential);
+      logChangePasswordDiagnostic('reauth_success', {
+        uid: reauthResult.user.uid,
+        email: reauthResult.user.email,
+        projectId,
+      });
+
+      currentStage = 'update_password';
+      await updatePassword(reauthResult.user, newPassword);
+      logChangePasswordDiagnostic('update_password_success', {
+        uid: reauthResult.user.uid,
+        email: reauthResult.user.email,
+        projectId,
+      });
 
       setCurrentPassword('');
       setNewPassword('');
@@ -102,6 +144,12 @@ export default function ChangePasswordScreen() {
       }, 900);
     } catch (err) {
       const code = getFirebaseErrorCode(err);
+      logChangePasswordDiagnostic(`${currentStage}_error`, {
+        uid: activeUser.uid,
+        email: activeUser.email,
+        projectId,
+        errorCode: code || 'unknown',
+      });
       if (
         code === 'auth/wrong-password' ||
         code === 'auth/invalid-credential' ||
@@ -198,6 +246,9 @@ export default function ChangePasswordScreen() {
                     placeholder="Masukkan kata sandi saat ini"
                     placeholderTextColor={Palette.neutral[400]}
                     secureTextEntry={!showCurrent}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
                     style={styles.input}
                   />
                   <Pressable onPress={() => setShowCurrent((v) => !v)} hitSlop={8}>
@@ -220,6 +271,9 @@ export default function ChangePasswordScreen() {
                     placeholder="Minimal 8 karakter"
                     placeholderTextColor={Palette.neutral[400]}
                     secureTextEntry={!showNew}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
                     style={styles.input}
                   />
                   <Pressable onPress={() => setShowNew((v) => !v)} hitSlop={8}>
@@ -247,6 +301,9 @@ export default function ChangePasswordScreen() {
                     placeholder="Ulangi kata sandi baru"
                     placeholderTextColor={Palette.neutral[400]}
                     secureTextEntry={!showConfirm}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
                     style={styles.input}
                   />
                   <Pressable onPress={() => setShowConfirm((v) => !v)} hitSlop={8}>

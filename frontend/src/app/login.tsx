@@ -45,7 +45,14 @@ function mapFirebaseLoginError(err: unknown): string {
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { isAuthenticated, isProfileLoading, refreshProfile } = useApp();
+  const {
+    isAuthenticated,
+    isProfileLoading,
+    beginLoginRoleValidation,
+    clearLoginRoleValidation,
+    refreshProfileDetailed,
+    logout,
+  } = useApp();
 
   const [role, setRole] = useState<UserRole>('TENANT');
   const [email, setEmail] = useState('');
@@ -69,6 +76,7 @@ export default function LoginScreen() {
 
     setErrorMsg(null);
     setSubmitting(true);
+    beginLoginRoleValidation(role);
     try {
       const credential = await signInWithEmailAndPassword(
         firebaseAuth,
@@ -77,6 +85,7 @@ export default function LoginScreen() {
       );
 
       if (!credential.user.emailVerified) {
+        clearLoginRoleValidation();
         setToastMsg('Email belum diverifikasi. Mengarahkan ke halaman verifikasi...');
         setTimeout(() => {
           router.replace({
@@ -87,20 +96,39 @@ export default function LoginScreen() {
         return;
       }
 
-      setToastMsg('Berhasil masuk! Memuat profil akun...');
-      const status = await refreshProfile();
+      setToastMsg('Memverifikasi akun dan peran Anda...');
+      const { status, profile } = await refreshProfileDetailed();
       if (status === 'unverified') {
+        clearLoginRoleValidation();
         router.replace({
           pathname: '/verify-email',
           params: { email: cleanEmail },
         });
         return;
       }
-      if (status === 'error') {
+      if (status === 'error' || !profile) {
+        await logout();
         setToastMsg(null);
         setErrorMsg('Gagal memuat profil akun dari server. Silakan coba lagi.');
+        return;
       }
+
+      if (profile.role !== role) {
+        await logout();
+        setToastMsg(null);
+        setErrorMsg(
+          role === 'TENANT'
+            ? 'Akun ini terdaftar sebagai Pemilik Kost.'
+            : 'Akun ini terdaftar sebagai Pencari Kost.'
+        );
+        return;
+      }
+
+      setToastMsg('Berhasil masuk! Memuat beranda...');
+      clearLoginRoleValidation();
     } catch (err) {
+      clearLoginRoleValidation();
+      setToastMsg(null);
       setErrorMsg(mapFirebaseLoginError(err));
     } finally {
       setSubmitting(false);
@@ -207,6 +235,9 @@ export default function LoginScreen() {
                     placeholder="Masukkan kata sandi"
                     placeholderTextColor={Palette.neutral[400]}
                     secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
                     style={styles.input}
                   />
                   <Pressable
